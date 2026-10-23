@@ -1,0 +1,24 @@
+{
+  "$comment": "Committed defaults. Put per-PC settings (serial_port, job folder) in agent/profile.local.json, which is git-ignored.",
+  "name": "Greenhill Lasersaur",
+  "driver": "driveboard",
+  "serial_port": "",
+  "baudrate": 57600,
+  "bed_width": 1220,
+  "bed_height": 610,
+  "seekrate": 6000,
+  "pxsize": 0.4,
+  "fill_leadin": 10,
+  "raster_leadin": 20,
+  "raster_bidir_offset_mm": 0,
+  "kiosk": {
+    "host": "127.0.0.1",
+    "port": 8765,
+    "start_keys": ["Space", "F13"]
+  },
+  "job_source": {
+    "type": "folder",
+    "folder": "jobs",
+    "poll_seconds": 3
+  }
+}

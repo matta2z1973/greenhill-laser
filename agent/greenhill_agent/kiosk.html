@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Laser Kiosk</title>
+<style>
+  :root {
+    --bg: #111418; --panel: #1c2128; --text: #e8ecf1; --muted: #9aa5b1;
+    --go: #1f9d55; --go-hi: #26c06a; --stop: #c62828; --stop-hi: #e53935;
+    --warn: #e0a800; --line: #2c333c;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 18px/1.4 system-ui, "Segoe UI", sans-serif; }
+  main { max-width: 1100px; margin: 0 auto; padding: 16px; display: grid; gap: 16px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px 20px; }
+  h1 { font-size: 22px; margin: 0; }
+  h2 { font-size: 16px; margin: 0 0 8px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+  .status { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: center; justify-content: space-between; }
+  .pill { display: inline-block; padding: 6px 14px; border-radius: 999px; font-weight: 700; font-size: 20px; }
+  .pill.ok { background: #18432c; color: #8ff0b5; }
+  .pill.busy { background: #173a5c; color: #9cd1ff; }
+  .pill.warn { background: #4d3d00; color: #ffe08a; }
+  .pill.bad { background: #5a1414; color: #ffb3b3; }
+  .muted { color: var(--muted); }
+  .buttons { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 16px; }
+  button { font: inherit; border: 0; border-radius: 14px; color: #fff; cursor: pointer; }
+  button:disabled { opacity: .35; cursor: not-allowed; }
+  .big { font-size: 40px; font-weight: 800; padding: 36px 12px; }
+  #start { background: var(--go); } #start:not(:disabled):hover { background: var(--go-hi); }
+  #pause { background: #44505e; }
+  #stop { background: var(--stop); } #stop:hover { background: var(--stop-hi); }
+  .small { background: #33404d; padding: 8px 14px; font-size: 16px; }
+  .blockers { color: var(--warn); margin: 8px 0 0; padding-left: 20px; }
+  .msg.err { color: #ff9b9b; white-space: pre-wrap; }
+  progress { width: 100%; height: 22px; }
+  table { width: 100%; border-collapse: collapse; }
+  td, th { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  .row { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+  @media (max-width: 700px) { .buttons { grid-template-columns: 1fr; } .big { font-size: 30px; padding: 24px; } }
+</style>
+</head>
+<body>
+<main>
+  <section class="panel status">
+    <h1>Greenhill Laser</h1>
+    <span id="machine" class="pill">Connecting...</span>
+    <span id="details" class="muted"></span>
+    <button class="small" id="home" title="Run the homing cycle (also clears errors)">Home</button>
+  </section>
+
+  <section class="panel">
+    <h2>Loaded job</h2>
+    <div id="job" class="muted">No job loaded.</div>
+    <div id="progress-wrap" hidden><progress id="progress" max="1" value="0"></progress></div>
+    <ul id="blockers" class="blockers"></ul>
+    <div id="msg" class="msg"></div>
+  </section>
+
+  <section class="buttons">
+    <button id="start" class="big" disabled>START</button>
+    <button id="pause" class="big" disabled>PAUSE</button>
+    <button id="stop" class="big">STOP</button>
+  </section>
+
+  <section class="panel">
+    <div class="row"><h2>Queue</h2><button class="small" id="refresh">Refresh</button></div>
+    <table><tbody id="queue"><tr><td class="muted">Nothing queued.</td></tr></tbody></table>
+  </section>
+  <p class="muted" id="keyhint"></p>
+</main>
+<script>
+"use strict";
+let state = null;
+let lastStartKey = 0;
+
+async function post(path) {
+  try {
+    const r = await fetch(path, { method: "POST", headers: { "X-Greenhill-Kiosk": "1" } });
+    const body = await r.json();
+    if (body.state) render(body.state);
+    if (!body.ok && body.error) showMsg(body.error, true);
+  } catch (e) { showMsg("Agent not responding: " + e, true); }
+}
+
+function showMsg(text, isErr) {
+  const el = document.getElementById("msg");
+  el.textContent = text || "";
+  el.className = "msg" + (isErr ? " err" : "");
+}
+
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+
+function machinePill(s) {
+  const m = s.machine;
+  if (!m.connected) return ["Not connected", "bad"];
+  if (m.stops.length && !(m.stops.length === 1 && m.stops[0] === "requested")) return ["Error", "bad"];
+  if (s.run_state === "paused") return ["Paused", "warn"];
+  if (s.run_state === "running") return ["Running", "busy"];
+  if (m.door_open) return ["Door open", "warn"];
+  if (m.chiller_off) return ["Chiller off", "warn"];
+  if (m.stops.length) return ["Stopped", "warn"];
+  if (!m.ready) return ["Busy", "busy"];
+  return ["Ready", "ok"];
+}
+
+function render(s) {
+  state = s;
+  const [label, cls] = machinePill(s);
+  const pill = document.getElementById("machine");
+  pill.textContent = label; pill.className = "pill " + cls;
+  const m = s.machine;
+  document.getElementById("details").textContent = m.connected
+    ? `x ${m.pos[0].toFixed(1)}  y ${m.pos[1].toFixed(1)}` + (m.firmware ? `  ·  firmware ${m.firmware}` : "")
+    : "";
+
+  const job = document.getElementById("job");
+  if (s.job) {
+    const passes = s.job.passes.map(p =>
+      `<tr><td>${p.index}</td><td>${esc(p.type)}${p.label ? " · " + esc(p.label) : ""}</td>` +
+      `<td>${p.speed} mm/min</td><td>${p.power}%</td><td>${p.repeat > 1 ? "×" + p.repeat : ""}</td></tr>`).join("");
+    const b = s.job.laser_bounds;
+    job.className = "";
+    job.innerHTML = `<div class="row"><strong style="font-size:24px">${esc(s.job.name)}</strong>` +
+      (s.run_state === "idle" ? `<button class="small" id="unload">Unload</button>` : "") + `</div>` +
+      `<div class="muted">about ${esc(s.job.est_time)} · air assist ${s.job.air_assist ? "on" : "off"}` +
+      (b ? ` · area ${b[0].toFixed(0)},${b[1].toFixed(0)} to ${b[2].toFixed(0)},${b[3].toFixed(0)} mm` : "") + `</div>` +
+      `<table>${passes}</table>` +
+      s.job.warnings.map(w => `<div class="blockers">${esc(w)}</div>`).join("");
+    const un = document.getElementById("unload");
+    if (un) un.onclick = (e) => { e.currentTarget.blur(); post("/api/unload"); };
+  } else {
+    job.className = "muted"; job.textContent = "No job loaded.";
+  }
+
+  const running = s.run_state !== "idle";
+  document.getElementById("progress-wrap").hidden = !running;
+  document.getElementById("progress").value = m.progress;
+
+  const blockers = running ? [] : s.start_blockers;
+  document.getElementById("blockers").innerHTML = blockers.map(b => `<li>${esc(b)}</li>`).join("");
+  document.getElementById("start").disabled = blockers.length > 0;
+  const pause = document.getElementById("pause");
+  pause.disabled = !running;
+  pause.textContent = s.run_state === "paused" ? "RESUME" : "PAUSE";
+  document.getElementById("home").disabled = running || !m.connected;
+  if (s.message) showMsg(s.message, s.message_is_error);
+
+  const q = document.getElementById("queue");
+  q.innerHTML = s.queue.length ? s.queue.map(j =>
+    `<tr><td>${esc(j.name)}<div class="muted">${esc(j.id)}</div>` +
+    (j.error ? `<div class="msg err">${esc(j.error)}</div>` : "") + `</td>` +
+    `<td style="text-align:right"><button class="small" data-load="${esc(j.id)}" ${running ? "disabled" : ""}>Load</button></td></tr>`
+  ).join("") : `<tr><td class="muted">Nothing queued.</td></tr>`;
+  q.querySelectorAll("button[data-load]").forEach(btn => {
+    btn.onclick = (e) => { e.currentTarget.blur(); post("/api/load/" + encodeURIComponent(btn.dataset.load)); };
+  });
+
+  document.getElementById("keyhint").textContent =
+    "Start key: " + s.start_keys.join(" or ") + " (this page must be focused).";
+}
+
+async function poll() {
+  try {
+    const r = await fetch("/api/state", { cache: "no-store" });
+    render(await r.json());
+  } catch (e) {
+    const pill = document.getElementById("machine");
+    pill.textContent = "Agent offline"; pill.className = "pill bad";
+  }
+}
+
+function bind(id, fn) {
+  document.getElementById(id).addEventListener("click", (e) => { e.currentTarget.blur(); fn(); });
+}
+bind("start", () => post("/api/start"));
+bind("pause", () => post(state && state.run_state === "paused" ? "/api/resume" : "/api/pause"));
+bind("stop", () => post("/api/stop"));
+bind("home", () => post("/api/home"));
+bind("refresh", () => post("/api/refresh"));
+
+// USB arcade button = keyboard key. Swallow it on keydown *and* keyup (capture
+// phase) so it can never also activate a focused button such as Stop or Unload.
+function isStartKey(e) { return state && state.start_keys.includes(e.code); }
+window.addEventListener("keydown", (e) => {
+  if (!isStartKey(e)) return;
+  e.preventDefault(); e.stopPropagation();
+  if (e.repeat) return;
+  const now = Date.now();
+  if (now - lastStartKey < 1500) return;  // debounce a bouncy switch
+  lastStartKey = now;
+  if (!document.getElementById("start").disabled) post("/api/start");
+}, true);
+window.addEventListener("keyup", (e) => { if (isStartKey(e)) { e.preventDefault(); e.stopPropagation(); } }, true);
+
+poll();
+setInterval(poll, 500);
+</script>
+</body>
+</html>

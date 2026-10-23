@@ -1,0 +1,58 @@
+{
+ "format": "greenhill-job",
+ "version": 1,
+ "name": "bidir",
+ "passes": [
+  {
+   "type": "cut",
+   "speed": 600,
+   "power": 60,
+   "polylines": [
+    [
+     [
+      50,
+      50
+     ],
+     [
+      60,
+      50
+     ],
+     [
+      60,
+      60
+     ],
+     [
+      50,
+      60
+     ],
+     [
+      50,
+      50
+     ]
+    ]
+   ]
+  },
+  {
+   "type": "engrave-image",
+   "speed": 3000,
+   "power": 50,
+   "pxsize": 0.4,
+   "images": [
+    {
+     "data": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACgAAAAFCAAAAAASp/FZAAAALElEQVR4nGNkYCMOMKoSoYiHjY2NBb9CkBI2NpAanAoRSiAAUyFEBZISCAAALJcFqi+a0CEAAAAASUVORK5CYII=",
+     "x": 10,
+     "y": 100,
+     "width": 8,
+     "height": 2
+    },
+    {
+     "data": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAB4AAAAFCAAAAAB3SgMmAAAAHElEQVR4nGNkYMMHGFXxSrOQKc2DQxoizgYRBwA4dwQ0kRI53QAAAABJRU5ErkJggg==",
+     "x": 1210,
+     "y": 300,
+     "width": 6,
+     "height": 2
+    }
+   ]
+  }
+ ]
+}

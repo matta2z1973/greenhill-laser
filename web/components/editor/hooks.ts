@@ -1,0 +1,121 @@
+"use client";
+
+import { useEffect } from "react";
+import { usePreview } from "@/lib/editor/previewStore";
+import { selectedObjects, useEditor } from "@/lib/editor/store";
+import { nudge } from "@/lib/editor/transformOps";
+import { estimateJob } from "@/lib/job";
+import { loadImage } from "@/lib/job/bakeImage";
+import { DEFAULT_MACHINE } from "@/lib/machine";
+import { getMaterials } from "@/lib/materials";
+import { loadDraft, saveDraft } from "@/lib/storage";
+import { prepareJob, saveCurrentDesign } from "./actions";
+
+const isTyping = (t: EventTarget | null) =>
+  t instanceof HTMLElement && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName));
+
+/** Keyboard shortcuts: nudge, delete, duplicate, undo/redo, select all, save. */
+export function useShortcuts() {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (isTyping(e.target) || document.querySelector("dialog[open]")) return;
+      const s = useEditor.getState();
+      const mod = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
+      if (mod && key === "z") {
+        e.preventDefault();
+        if (e.shiftKey) s.redo();
+        else s.undo();
+      } else if (mod && key === "y") {
+        e.preventDefault();
+        s.redo();
+      } else if (mod && key === "s") {
+        e.preventDefault();
+        void saveCurrentDesign();
+      } else if (s.preview) {
+        return; // the rest edit the design, which is locked during preview
+      } else if (mod && key === "d") {
+        e.preventDefault();
+        s.duplicateSelected();
+      } else if (mod && key === "a") {
+        e.preventDefault();
+        s.setSelection(s.scene.objects.map((o) => o.id));
+      } else if (e.key === "Delete" || e.key === "Backspace") {
+        if (s.selection.length) {
+          e.preventDefault();
+          s.deleteSelected();
+        }
+      } else if (e.key === "Escape") {
+        s.setSelection([]);
+      } else if (e.key.startsWith("Arrow") && s.selection.length) {
+        e.preventDefault();
+        const step = e.shiftKey ? 10 : 1;
+        const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
+        const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
+        // Holding an arrow key = one undo step.
+        s.updateMatrices(nudge(selectedObjects(s), dx, dy), "nudge");
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+}
+
+/** While Preview is on, (re)build the job whenever the design or steps change. */
+export function usePreviewBuilder() {
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let version = 0;
+    const rebuild = () => {
+      clearTimeout(timer);
+      const { preview } = useEditor.getState();
+      if (!preview) return usePreview.getState().set(null);
+      usePreview.getState().setBuilding(true);
+      const mine = ++version;
+      timer = setTimeout(async () => {
+        const { job, errors } = await prepareJob();
+        if (mine !== version) return; // a newer build started
+        if (!job) return usePreview.getState().set(null);
+        const est = estimateJob(job, DEFAULT_MACHINE);
+        const images = new Map<string, HTMLImageElement>();
+        for (const p of job.passes)
+          if (p.type === "engrave-image") for (const img of p.images) images.set(img.data, await loadImage(img.data).catch(() => new Image()));
+        if (mine !== version) return;
+        usePreview.getState().set({ job, errors, passes: est.passes, totalSeconds: est.totalSeconds, images });
+      }, 150);
+    };
+    const unsub = useEditor.subscribe((s, p) => {
+      if (s.preview !== p.preview || (s.preview && s.scene !== p.scene)) rebuild();
+    });
+    return () => {
+      unsub();
+      clearTimeout(timer);
+    };
+  }, []);
+}
+
+/** Load material presets, restore the autosaved draft, and keep autosaving it. */
+export function useDraftAndMaterials() {
+  useEffect(() => {
+    let alive = true;
+    void getMaterials().then(({ materials, fallback }) => {
+      if (!alive) return;
+      useEditor.getState().setMaterials(materials);
+      if (fallback) useEditor.getState().toast("info", "Couldn't load the latest material settings, so built-in ones are being used.");
+    });
+    const draft = loadDraft();
+    if (draft) useEditor.getState().loadScene(draft);
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const unsub = useEditor.subscribe((s, p) => {
+      if (s.scene === p.scene) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => saveDraft(useEditor.getState().scene), 800);
+    });
+    return () => {
+      alive = false;
+      unsub();
+      clearTimeout(timer);
+    };
+  }, []);
+}

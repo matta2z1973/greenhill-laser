@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "greenhill-agent"
+version = "0.1.0"
+description = "Machine agent for the Greenhill Lasersaur: compiles greenhill-job files and drives the Driveboard."
+requires-python = ">=3.12"
+dependencies = [
+    "pyserial==3.5",
+    "pillow==13.0.0",
+    "fastapi==0.162.0",
+    "uvicorn==0.54.0",
+    "httpx==0.28.1",
+]
+
+[project.optional-dependencies]
+test = [
+    "pytest==9.1.1",
+]
+
+[project.scripts]
+greenhill-agent = "greenhill_agent.__main__:main"
+
+[tool.setuptools]
+packages = ["greenhill_agent", "greenhill_agent.driveboard", "greenhill_agent.compiler"]
+
+[tool.setuptools.package-data]
+greenhill_agent = ["kiosk.html"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = [".", "tests"]
+addopts = "-q"
+filterwarnings = ["ignore:Using `httpx` with `starlette.testclient` is deprecated"]

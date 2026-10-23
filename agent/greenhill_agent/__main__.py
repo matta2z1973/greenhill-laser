@@ -1,0 +1,160 @@
+"""Command line: `python -m greenhill_agent {run,compile,list-ports}`."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import sys
+from pathlib import Path
+
+from . import __version__
+from .profile import MachineProfile, load_profile
+
+
+def build_machine(profile: MachineProfile, simulate: bool):  # -> Machine
+    from .driveboard.driver import ConnectError, DriveboardMachine, find_controller
+
+    if profile.driver != "driveboard":
+        raise SystemExit(f"unknown driver {profile.driver!r} (only 'driveboard' exists so far)")
+    if simulate:
+        from .driveboard.simulator import SimulatedDriveboard
+
+        return DriveboardMachine(lambda: SimulatedDriveboard(), appver=__version__)
+
+    def open_port():  # type: ignore[no-untyped-def]
+        from .transport import SerialTransport
+
+        port = profile.serial_port or find_controller(profile.baudrate)
+        if not port:
+            raise ConnectError("no controller found; set serial_port in profile.local.json")
+        return SerialTransport(port, profile.baudrate)
+
+    return DriveboardMachine(open_port, appver=__version__)
+
+
+def build_source(profile: MachineProfile):  # -> JobSource
+    from .jobsource import JobSourceError, LocalFolderJobSource, SupabaseJobSource
+
+    js = profile.job_source
+    if js.type == "folder":
+        folder = profile.job_folder()
+        folder.mkdir(parents=True, exist_ok=True)
+        return LocalFolderJobSource(folder)
+    if js.type == "supabase":
+        try:
+            return SupabaseJobSource(js.supabase_url, js.supabase_anon_key,
+                                     js.machine_email, js.machine_password, js.machine_id)
+        except JobSourceError as e:
+            raise SystemExit(str(e)) from e
+    raise SystemExit(f"unknown job_source.type {profile.job_source.type!r}")
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    from .agent import Agent
+    from .kiosk import serve
+
+    profile = load_profile(args.profile)
+    if args.port:
+        profile.serial_port = args.port
+    machine = build_machine(profile, args.simulate)
+    source = build_source(profile)
+    agent = Agent(machine, source, profile, auto_load=not args.no_auto_load)
+    agent.tick()  # first connection attempt before the page comes up
+    agent.refresh_queue()
+    agent.start_background()
+    host, port = profile.kiosk.host, profile.kiosk.port
+    print(f"Kiosk: http://{host}:{port}/  (machine: {'SIMULATED' if args.simulate else profile.serial_port or 'auto-detect'};"
+          f" jobs: {getattr(source, 'folder', profile.job_source.type)})")
+    try:
+        serve(agent, host, port)
+    finally:
+        agent.shutdown()
+    return 0
+
+
+def cmd_compile(args: argparse.Namespace) -> int:
+    from .agent import summarize
+    from .compiler import JobValidationError, compile_job
+    from .driveboard.encoder import encode
+
+    profile = load_profile(args.profile)
+    try:
+        job = json.loads(Path(args.job).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        print(f"cannot read {args.job}: {e}", file=sys.stderr)
+        return 2
+    try:
+        compiled = compile_job(job, profile)
+    except JobValidationError as e:
+        print(str(e), file=sys.stderr)
+        return 1
+    s = summarize(compiled)
+    data = encode(compiled.ops)
+    print(f'Job "{s["name"]}"  (air assist {"on" if s["air_assist"] else "off"})')
+    for p in s["passes"]:
+        label = f' "{p["label"]}"' if p["label"] else ""
+        extra = f', {p["lines"]} lines' if p["lines"] else ""
+        rep = f' x{p["repeat"]}' if p["repeat"] > 1 else ""
+        print(f'  {p["index"]}. {p["type"]}{label}: {p["speed"]:g} mm/min @ {p["power"]:g}%{rep}'
+              f' ({p["items"]} items{extra})')
+    print(f'Laser on:  {s["laser_mm"]:.0f} mm    travel: {s["travel_mm"]:.0f} mm')
+    print(f'Est. time: {s["est_time"]} (no acceleration; real runs take longer)')
+    lb, mb = s["laser_bounds"], s["motion_bounds"]
+    if lb:
+        print(f"Laser bounds:  x {lb[0]:.2f}..{lb[2]:.2f}  y {lb[1]:.2f}..{lb[3]:.2f} mm")
+    if mb:
+        print(f"Motion bounds: x {mb[0]:.2f}..{mb[2]:.2f}  y {mb[1]:.2f}..{mb[3]:.2f} mm "
+              f"(bed {profile.bed_width:g} x {profile.bed_height:g})")
+    print(f"Machine bytes: {len(data):,}")
+    for w in s["warnings"]:
+        print(f"WARNING: {w}")
+    if args.output and not args.dry_run:
+        Path(args.output).write_bytes(data)
+        print(f"wrote {args.output}")
+    return 0
+
+
+def cmd_list_ports(args: argparse.Namespace) -> int:
+    from .transport import list_serial_ports
+
+    ports = list_serial_ports()
+    if not ports:
+        print("No serial ports found.")
+    for device, desc, hwid in ports:
+        hint = "  <- looks like an Arduino/Driveboard" if "uino" in desc else ""
+        print(f"{device:8} {desc}  [{hwid}]{hint}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="greenhill_agent", description="Greenhill Laser machine agent")
+    ap.add_argument("--version", action="version", version=__version__)
+    ap.add_argument("-v", "--verbose", action="store_true", help="debug logging")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    r = sub.add_parser("run", help="run the agent and the kiosk page")
+    r.add_argument("--profile", type=Path, help="profile JSON (default profiles/lasersaur.json)")
+    r.add_argument("--port", help="serial port, overrides the profile (e.g. COM3)")
+    r.add_argument("--simulate", action="store_true", help="use the built-in firmware simulator")
+    r.add_argument("--no-auto-load", action="store_true", help="don't load the oldest queued job automatically")
+    r.set_defaults(fn=cmd_run)
+
+    c = sub.add_parser("compile", help="validate and compile a greenhill-job file")
+    c.add_argument("job", help="greenhill-job .json file")
+    c.add_argument("--dry-run", action="store_true", help="only print the summary")
+    c.add_argument("-o", "--output", help="write the Driveboard byte stream to this file")
+    c.add_argument("--profile", type=Path)
+    c.set_defaults(fn=cmd_compile)
+
+    lp = sub.add_parser("list-ports", help="list serial ports")
+    lp.set_defaults(fn=cmd_list_ports)
+
+    args = ap.parse_args(argv)
+    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    return args.fn(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

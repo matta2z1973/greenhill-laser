@@ -1,0 +1,58 @@
+// RLS and trigger tests: runs the migrations in an in-memory Postgres (PGlite) with a
+// minimal stand-in for Supabase auth/storage, then checks who can do what.
+// Run: npm test (in supabase/)
+import { PGlite } from '@electric-sql/pglite'
+import fs from 'fs'
+const db = new PGlite()
+const stub = `
+create schema auth; create schema storage;
+create table auth.users (id uuid primary key default gen_random_uuid(), email text, raw_user_meta_data jsonb default '{}');
+create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('test.uid', true), '')::uuid $$;
+create table storage.buckets (id text primary key, name text, public boolean);
+create table storage.objects (id uuid primary key default gen_random_uuid(), bucket_id text, name text);
+create function storage.foldername(name text) returns text[] language sql as $$ select string_to_array(name, '/') $$;
+alter table storage.objects enable row level security;
+create publication supabase_realtime;
+create role anon; create role authenticated;
+`
+await db.exec(stub)
+const migrations = new URL('../migrations/', import.meta.url)
+for (const f of fs.readdirSync(migrations).sort()) {
+  await db.exec(fs.readFileSync(new URL(f, migrations), 'utf8'))
+}
+await db.exec(`grant usage on schema public, auth, storage to authenticated;
+grant all on all tables in schema public, storage to authenticated;
+grant execute on all functions in schema public, auth, storage to authenticated;`)
+const ok = (m) => console.log('PASS', m), bad = (m) => { console.log('FAIL', m); process.exitCode = 1 }
+async function expectErr(sql, m) { try { await db.exec(sql); bad(m + ' (no error)') } catch (e) { ok(m + ' -> ' + e.message.split('\n')[0]) } }
+// signup
+await expectErr(`insert into auth.users (email) values ('kid@gmail.com')`, 'non-greenhill signup blocked')
+const ins = async (e) => (await db.query(`insert into auth.users (email) values ($1) returning id`, [e])).rows[0].id
+const stu = await ins('Student@Greenhill.org'), stu2 = await ins('other@greenhill.org'), tea = await ins('teacher@greenhill.org'), mac = await ins('abbondanziom+laser@greenhill.org')
+const n = (await db.query(`select count(*)::int c from public.profiles`)).rows[0].c; n === 4 ? ok('profiles created') : bad('profiles ' + n)
+// admin (no uid) promotes
+await db.exec(`update public.profiles set role='teacher' where id='${tea}'; update public.profiles set role='machine' where id='${mac}'`); ok('admin promotion with no uid')
+const as = async (uid) => { await db.exec(`reset role; select set_config('test.uid', '${uid}', false); set role authenticated;`) }
+await as(stu)
+await expectErr(`update public.profiles set role='teacher' where id='${stu}'`, 'student self-promotion blocked')
+const vis = (await db.query(`select count(*)::int c from public.profiles`)).rows[0].c; vis === 1 ? ok('student sees only own profile') : bad('student sees ' + vis)
+const mats = (await db.query(`select count(*)::int c from public.materials`)).rows[0].c; mats === 7 ? ok('student reads materials') : bad('mats ' + mats)
+await expectErr(`insert into public.materials (slug, name, settings) values ('x','x','{}')`, 'student cannot write materials')
+const job = (await db.query(`insert into public.jobs (name, job_path) values ('j', 'x') returning id`)).rows[0].id; ok('student queues job')
+await expectErr(`insert into public.jobs (name, job_path, status) values ('j','x','running')`, 'student cannot insert running job')
+const upd = await db.query(`update public.jobs set status='running' where id='${job}'`); upd.affectedRows === 0 ? ok('student cannot set running (0 rows)') : bad('student updated job')
+await as(stu2)
+await db.query(`select public.owner_job_action('${job}', 'cancel')`)
+await as(tea); let st = (await db.query(`select status from public.jobs where id='${job}'`)).rows[0].status; st === 'queued' ? ok('other student cannot cancel') : bad('other canceled')
+await as(stu); await db.query(`select public.owner_job_action('${job}', 'cancel')`)
+st = (await db.query(`select status from public.jobs where id='${job}'`)).rows[0].status; st === 'canceled' ? ok('owner cancels own queued job') : bad('cancel ' + st)
+await db.exec(`insert into public.designs (name, scene) values ('d','{}')`); ok('student saves design')
+await as(stu2); const dv = (await db.query(`select count(*)::int c from public.designs`)).rows[0].c; dv === 0 ? ok('other student cannot see design') : bad('design leak')
+await as(tea); const dt = (await db.query(`select count(*)::int c from public.designs`)).rows[0].c; dt === 1 ? ok('teacher sees designs') : bad('teacher designs ' + dt)
+await db.exec(`update public.profiles set role='teacher' where id='${stu2}'`); ok('teacher promotes student')
+await as(mac); const j2 = (await db.query(`update public.jobs set status='done' where id='${job}'`)).affectedRows; j2 === 1 ? ok('machine updates job') : bad('machine job')
+const m = (await db.query(`update public.machines set status='{"state":"idle"}' where id='lasersaur'`)).affectedRows; m === 1 ? ok('machine updates status') : bad('machine status')
+// storage
+await as(stu); await db.exec(`insert into storage.objects (bucket_id, name) values ('jobs', '${stu}/a.json')`); ok('student writes own folder')
+await expectErr(`insert into storage.objects (bucket_id, name) values ('jobs', '${stu2}/a.json')`, 'student cannot write other folder')
+await as(mac); const so = (await db.query(`select count(*)::int c from storage.objects`)).rows[0].c; so === 1 ? ok('machine reads job files') : bad('machine files ' + so)

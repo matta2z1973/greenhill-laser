@@ -1,0 +1,94 @@
+/**
+ * Operations panel logic: one row per distinct design colour plus one per bitmap.
+ * Pure functions so the editor store and tests share exactly the same rules.
+ */
+import { colorName } from "./import/color";
+import type { Material } from "./materials";
+import { colorUsage, newId, type OperationRow, type OperationSource, type OperationType, type SceneObject } from "./scene";
+
+/** Default pass order: engrave → score → cut (cutting last keeps parts from shifting). */
+export const OPERATION_RANK: Record<OperationType, number> = { engrave: 0, score: 1, cut: 2, ignore: 3 };
+
+export const sourceKey = (s: OperationSource) => (s.kind === "color" ? `color:${s.color}` : `image:${s.objectId}`);
+
+interface SourceInfo {
+  source: OperationSource;
+  /** Colours used only as fills default to Engrave; everything else to Cut. */
+  defaultOp: OperationType;
+}
+
+export function deriveSources(objects: SceneObject[]): SourceInfo[] {
+  const out: SourceInfo[] = colorUsage(objects).map((u) => ({
+    source: { kind: "color", color: u.color },
+    defaultOp: u.fill && !u.stroke ? "engrave" : "cut",
+  }));
+  for (const o of objects) if (o.kind === "image") out.push({ source: { kind: "image", objectId: o.id }, defaultOp: "engrave" });
+  return out;
+}
+
+/** Preset settings for an operation on a row's kind of source. */
+export function presetFor(material: Material, op: OperationType, source: OperationSource) {
+  if (op === "cut") return { ...material.cut, pxsize: material.engrave.pxsize };
+  if (op === "score") return { ...material.score, pxsize: material.engrave.pxsize };
+  const e = source.kind === "image" ? material.image : material.engrave;
+  return { speed: e.speed, power: e.power, passes: e.passes, pxsize: e.pxsize };
+}
+
+export function withOperation(row: OperationRow, op: OperationType, material: Material): OperationRow {
+  if (op === "ignore") return { ...row, operation: op };
+  return { ...row, operation: op, ...presetFor(material, op, row.source) };
+}
+
+export function sortByRank(rows: OperationRow[]): OperationRow[] {
+  return rows
+    .map((r, i) => ({ r, i }))
+    .sort((a, b) => OPERATION_RANK[a.r.operation] - OPERATION_RANK[b.r.operation] || a.i - b.i)
+    .map(({ r }) => r);
+}
+
+/**
+ * Reconcile rows with what's in the design: keep existing rows (and their settings/order),
+ * drop rows whose colour/image disappeared, append new ones with material defaults.
+ */
+export function syncOperations(
+  rows: OperationRow[],
+  objects: SceneObject[],
+  material: Material,
+  manualOrder: boolean,
+  idGen = newId,
+): OperationRow[] {
+  const sources = deriveSources(objects);
+  const present = new Set(sources.map((s) => sourceKey(s.source)));
+  const kept = rows.filter((r) => present.has(sourceKey(r.source)));
+  const known = new Set(kept.map((r) => sourceKey(r.source)));
+  const added = sources
+    .filter((s) => !known.has(sourceKey(s.source)))
+    .map((s) => withOperation({ id: idGen(), source: s.source, operation: "ignore", speed: 0, power: 0, passes: 1, pxsize: 0.2 }, s.defaultOp, material));
+  const next = [...kept, ...added];
+  return manualOrder ? next : sortByRank(next);
+}
+
+/** Choosing a material refills every non-ignored row's settings from its preset. */
+export function applyMaterial(rows: OperationRow[], material: Material): OperationRow[] {
+  return rows.map((r) => (r.operation === "ignore" ? r : withOperation(r, r.operation, material)));
+}
+
+export function moveRow(rows: OperationRow[], from: number, to: number): OperationRow[] {
+  const next = [...rows];
+  const [r] = next.splice(from, 1);
+  next.splice(Math.max(0, Math.min(to, next.length)), 0, r);
+  return next;
+}
+
+export function rowLabel(row: OperationRow, objects: SceneObject[]): string {
+  if (row.source.kind === "color") return colorName(row.source.color);
+  const id = row.source.objectId;
+  return objects.find((o) => o.id === id)?.name ?? "Image";
+}
+
+export const OPERATION_LABEL: Record<OperationType, string> = {
+  cut: "Cut",
+  score: "Score",
+  engrave: "Engrave",
+  ignore: "Ignore",
+};

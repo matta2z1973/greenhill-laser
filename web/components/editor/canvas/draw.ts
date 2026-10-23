@@ -1,0 +1,187 @@
+/** Plain 2D-canvas drawing for the bed grid, rulers and toolpath preview. */
+import type { Mat } from "@/lib/geometry";
+import { isVectorPass, type GreenhillJob } from "@/lib/job";
+
+export interface Bed {
+  width: number;
+  height: number;
+}
+
+/** Pick the smallest "nice" step (mm) that is at least `minPx` screen pixels apart. */
+export function niceStep(zoom: number, minPx: number, steps = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000]): number {
+  return steps.find((s) => s * zoom >= minPx) ?? steps[steps.length - 1];
+}
+
+/** Size a canvas's backing store for crisp lines on high-DPI screens; returns the context. */
+export function prepCanvas(c: HTMLCanvasElement, width: number, height: number): CanvasRenderingContext2D | null {
+  const dpr = window.devicePixelRatio || 1;
+  if (c.width !== Math.round(width * dpr) || c.height !== Math.round(height * dpr)) {
+    c.width = Math.round(width * dpr);
+    c.height = Math.round(height * dpr);
+    c.style.width = `${width}px`;
+    c.style.height = `${height}px`;
+  }
+  const ctx = c.getContext("2d");
+  ctx?.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx?.clearRect(0, 0, width, height);
+  return ctx;
+}
+
+export function drawGrid(ctx: CanvasRenderingContext2D, vpt: Mat, size: { width: number; height: number }, bed: Bed) {
+  const z = vpt[0];
+  const ox = vpt[4];
+  const oy = vpt[5];
+  ctx.fillStyle = "#e7e5e4";
+  ctx.fillRect(0, 0, size.width, size.height);
+  // The bed, with a soft shadow so it reads as a physical sheet.
+  ctx.save();
+  ctx.shadowColor = "rgba(0,0,0,0.18)";
+  ctx.shadowBlur = 12;
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(ox, oy, bed.width * z, bed.height * z);
+  ctx.restore();
+
+  const minor = niceStep(z, 8, [1, 5, 10, 50, 100]);
+  const major = minor * (minor === 5 || minor === 50 ? 2 : 10);
+  const line = (step: number, color: string) => {
+    ctx.beginPath();
+    for (let x = 0; x <= bed.width + 1e-9; x += step) {
+      const sx = Math.round(ox + x * z) + 0.5;
+      ctx.moveTo(sx, oy);
+      ctx.lineTo(sx, oy + bed.height * z);
+    }
+    for (let y = 0; y <= bed.height + 1e-9; y += step) {
+      const sy = Math.round(oy + y * z) + 0.5;
+      ctx.moveTo(ox, sy);
+      ctx.lineTo(ox + bed.width * z, sy);
+    }
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  };
+  line(minor, "#f1f5f9");
+  line(major, "#dbe3ea");
+  ctx.strokeStyle = "#94a3b8";
+  ctx.strokeRect(Math.round(ox) + 0.5, Math.round(oy) + 0.5, Math.round(bed.width * z), Math.round(bed.height * z));
+}
+
+export function drawRuler(ctx: CanvasRenderingContext2D, axis: "x" | "y", vpt: Mat, length: number, thickness: number, bed: Bed) {
+  const z = vpt[0];
+  const offset = axis === "x" ? vpt[4] : vpt[5];
+  const limit = axis === "x" ? bed.width : bed.height;
+  ctx.fillStyle = "#fafaf9";
+  if (axis === "x") ctx.fillRect(0, 0, length, thickness);
+  else ctx.fillRect(0, 0, thickness, length);
+  const label = niceStep(z, 60);
+  const tick = niceStep(z, 6, [1, 2, 5, 10, 20, 50, 100]);
+  ctx.strokeStyle = "#a8a29e";
+  ctx.fillStyle = "#57534e";
+  ctx.font = "10px ui-sans-serif, system-ui, sans-serif";
+  ctx.beginPath();
+  const first = Math.max(0, Math.floor(-offset / z / tick) * tick);
+  for (let v = first; v <= limit + 1e-9; v += tick) {
+    const s = Math.round(offset + v * z) + 0.5;
+    if (s < 0 || s > length) continue;
+    const isLabel = Math.abs(v / label - Math.round(v / label)) < 1e-9;
+    const len = isLabel ? thickness * 0.6 : thickness * 0.25;
+    if (axis === "x") {
+      ctx.moveTo(s, thickness);
+      ctx.lineTo(s, thickness - len);
+      if (isLabel) ctx.fillText(String(v), s + 2, 10);
+    } else {
+      ctx.moveTo(thickness, s);
+      ctx.lineTo(thickness - len, s);
+      if (isLabel) {
+        ctx.save();
+        ctx.translate(10, s + 2);
+        ctx.rotate(-Math.PI / 2);
+        ctx.textAlign = "right";
+        ctx.fillText(String(v), 0, 0);
+        ctx.restore();
+      }
+    }
+  }
+  ctx.stroke();
+  ctx.strokeStyle = "#d6d3d1";
+  ctx.beginPath();
+  if (axis === "x") {
+    ctx.moveTo(0, thickness - 0.5);
+    ctx.lineTo(length, thickness - 0.5);
+  } else {
+    ctx.moveTo(thickness - 0.5, 0);
+    ctx.lineTo(thickness - 0.5, length);
+  }
+  ctx.stroke();
+}
+
+/** Distinct, colour-blind-friendly hues for pass order. */
+export const PASS_COLORS = ["#2563eb", "#d97706", "#059669", "#db2777", "#7c3aed", "#0891b2", "#65a30d", "#dc2626"];
+
+/** Draw toolpaths in pass order, with dashed travel moves and numbered start badges. */
+export function drawPreview(ctx: CanvasRenderingContext2D, job: GreenhillJob, vpt: Mat, images: Map<string, HTMLImageElement>) {
+  const z = vpt[0];
+  const X = (x: number) => vpt[4] + x * z;
+  const Y = (y: number) => vpt[5] + y * z;
+  let pos: [number, number] = [0, 0];
+  const badges: { x: number; y: number; n: number; color: string }[] = [];
+
+  job.passes.forEach((pass, i) => {
+    const color = PASS_COLORS[i % PASS_COLORS.length];
+    if (isVectorPass(pass)) {
+      for (const pl of pass.polylines) {
+        if (!pl.length) continue;
+        ctx.setLineDash([3, 4]);
+        ctx.strokeStyle = "rgba(100,116,139,0.6)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(X(pos[0]), Y(pos[1]));
+        ctx.lineTo(X(pl[0][0]), Y(pl[0][1]));
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.strokeStyle = color;
+        ctx.lineWidth = pass.type === "cut" ? 2 : 1.25;
+        ctx.beginPath();
+        pl.forEach(([x, y], k) => (k ? ctx.lineTo(X(x), Y(y)) : ctx.moveTo(X(x), Y(y))));
+        ctx.stroke();
+        pos = pl[pl.length - 1];
+      }
+      const first = pass.polylines.find((p) => p.length)?.[0];
+      if (first) badges.push({ x: X(first[0]), y: Y(first[1]), n: i + 1, color });
+    } else if (pass.type === "engrave-fill") {
+      ctx.fillStyle = color + "55";
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1;
+      for (const poly of pass.polygons) {
+        const path = new Path2D();
+        for (const ring of poly) ring.forEach(([x, y], k) => (k ? path.lineTo(X(x), Y(y)) : path.moveTo(X(x), Y(y))));
+        ctx.fill(path, "evenodd");
+        ctx.stroke(path);
+      }
+      const first = pass.polygons[0]?.[0]?.[0];
+      if (first) badges.push({ x: X(first[0]), y: Y(first[1]), n: i + 1, color });
+    } else {
+      for (const img of pass.images) {
+        const el = images.get(img.data);
+        ctx.globalAlpha = 0.85;
+        if (el) ctx.drawImage(el, X(img.x), Y(img.y), img.width * z, img.height * z);
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(X(img.x), Y(img.y), img.width * z, img.height * z);
+        badges.push({ x: X(img.x), y: Y(img.y), n: i + 1, color });
+      }
+    }
+  });
+
+  ctx.font = "bold 11px ui-sans-serif, system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  for (const b of badges) {
+    ctx.fillStyle = b.color;
+    ctx.beginPath();
+    ctx.arc(b.x, b.y, 9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#fff";
+    ctx.fillText(String(b.n), b.x, b.y + 0.5);
+  }
+}

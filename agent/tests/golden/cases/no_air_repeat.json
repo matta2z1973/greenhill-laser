@@ -1,0 +1,40 @@
+{
+ "format": "greenhill-job",
+ "version": 1,
+ "name": "no air",
+ "airAssist": false,
+ "passes": [
+  {
+   "type": "cut",
+   "speed": 1234.5,
+   "power": 33,
+   "repeat": 3,
+   "polylines": [
+    [
+     [
+      20,
+      20
+     ],
+     [
+      25,
+      30
+     ],
+     [
+      30,
+      20
+     ]
+    ],
+    [
+     [
+      200,
+      20
+     ],
+     [
+      210,
+      20
+     ]
+    ]
+   ]
+  }
+ ]
+}

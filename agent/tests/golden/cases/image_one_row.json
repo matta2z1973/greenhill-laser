@@ -1,0 +1,22 @@
+{
+ "format": "greenhill-job",
+ "version": 1,
+ "name": "one row",
+ "passes": [
+  {
+   "type": "engrave-image",
+   "speed": 3000,
+   "power": 40,
+   "pxsize": 0.4,
+   "images": [
+    {
+     "data": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACgAAAABCAAAAACJNrNPAAAADUlEQVR4nGNkYCMOAAASmgDsAmLpkAAAAABJRU5ErkJggg==",
+     "x": 100,
+     "y": 50,
+     "width": 8,
+     "height": 0.4
+    }
+   ]
+  }
+ ]
+}

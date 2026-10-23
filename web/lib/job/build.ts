@@ -1,0 +1,136 @@
+/**
+ * Scene + operations → `greenhill-job` v1. Every object's full matrix (move, rotate, scale,
+ * skew, flip) is applied to its polylines here, so the agent receives final bed coordinates.
+ */
+import { apply, axisScales, boundsOfBox, closeRing, roundMm, roundPt, type Mat, type Pt } from "../geometry";
+import { rowLabel, OPERATION_LABEL } from "../operations";
+import type { ImageObject, OperationRow, Scene, SceneObject, VectorObject } from "../scene";
+import type { EngraveFillPass, EngraveImagePass, GreenhillJob, JobImage, JobPt, Pass, VectorPass } from "./types";
+
+export interface BakeRequest {
+  object: ImageObject;
+  /** Target axis-aligned box on the bed (mm). */
+  box: { x: number; y: number; width: number; height: number };
+  /** Output resolution. */
+  pxPerMm: number;
+}
+
+/** Renders the transformed bitmap into an axis-aligned PNG (white background) → data URL. */
+export type ImageBaker = (req: BakeRequest) => Promise<string>;
+
+export interface BuildOptions {
+  bakeImage?: ImageBaker;
+  airAssist?: boolean;
+}
+
+/** Never send more pixels than the machine can use: 2 samples per raster line is plenty. */
+const MAX_BAKE_SIDE = 8000;
+
+const toJob = (m: Mat, pts: Pt[]): JobPt[] => pts.map((p) => roundPt(apply(m, p)));
+
+function vectorPolylines(objects: SceneObject[], color: string): JobPt[][] {
+  const out: JobPt[][] = [];
+  for (const o of objects) {
+    if (o.kind !== "vector") continue;
+    for (const s of o.shapes) {
+      if (s.stroke !== color && s.fill !== color) continue;
+      for (const p of s.paths) {
+        const pts = toJob(o.matrix, p.points);
+        if (pts.length >= 2) out.push(p.closed ? closeRing(pts) : pts);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Filled shapes: one polygon per shape (its subpaths are the rings, even-odd). A shape whose
+ * *fill* is this colour uses every subpath (open ones close implicitly, as in SVG); a shape that
+ * only *strokes* this colour contributes just its closed outlines.
+ */
+function fillPolygons(objects: SceneObject[], color: string): JobPt[][][] {
+  const out: JobPt[][][] = [];
+  for (const o of objects as VectorObject[]) {
+    if (o.kind !== "vector") continue;
+    for (const s of o.shapes) {
+      const byFill = s.fill === color;
+      if (!byFill && s.stroke !== color) continue;
+      const rings = s.paths
+        .filter((p) => byFill || p.closed)
+        .map((p) => closeRing(toJob(o.matrix, p.points)))
+        .filter((r) => r.length >= 4); // ≥ 3 distinct corners + closing point
+      if (rings.length) out.push(rings);
+    }
+  }
+  return out;
+}
+
+/** Where an image lands on the bed and how finely to bake it. */
+export function imagePlan(obj: ImageObject, pxsize: number): Omit<BakeRequest, "object"> {
+  const b = boundsOfBox(obj.matrix, obj.width, obj.height);
+  const box = {
+    x: roundMm(b.minX),
+    y: roundMm(b.minY),
+    width: roundMm(b.maxX - b.minX),
+    height: roundMm(b.maxY - b.minY),
+  };
+  const { sx, sy } = axisScales(obj.matrix);
+  // Source density along each local axis (px per mm on the bed).
+  const density = Math.max(obj.pxWidth / (sx * obj.width), obj.pxHeight / (sy * obj.height));
+  let pxPerMm = Math.min(density, 2 / pxsize);
+  const longest = Math.max(box.width, box.height) * pxPerMm;
+  if (longest > MAX_BAKE_SIDE) pxPerMm *= MAX_BAKE_SIDE / longest;
+  return { box, pxPerMm };
+}
+
+async function defaultBaker(req: BakeRequest): Promise<string> {
+  const { bakeImageInBrowser } = await import("./bakeImage");
+  return bakeImageInBrowser(req);
+}
+
+export async function buildJob(
+  scene: Pick<Scene, "name" | "objects">,
+  operations: OperationRow[],
+  opts: BuildOptions = {},
+): Promise<GreenhillJob> {
+  const bake = opts.bakeImage ?? defaultBaker;
+  const passes: Pass[] = [];
+
+  for (const row of operations) {
+    if (row.operation === "ignore") continue;
+    const label = `${OPERATION_LABEL[row.operation]} – ${rowLabel(row, scene.objects)}`;
+    const common = { speed: row.speed, power: row.power, repeat: row.passes, label };
+
+    if (row.source.kind === "image") {
+      const id = row.source.objectId;
+      const obj = scene.objects.find((o): o is ImageObject => o.id === id && o.kind === "image");
+      if (!obj) continue;
+      const plan = imagePlan(obj, row.pxsize);
+      const image: JobImage = { data: await bake({ object: obj, ...plan }), ...plan.box };
+      const pass: EngraveImagePass = { type: "engrave-image", ...common, pxsize: row.pxsize, images: [image] };
+      passes.push(pass);
+      continue;
+    }
+
+    const color = row.source.color;
+    if (row.operation === "engrave") {
+      const polygons = fillPolygons(scene.objects, color);
+      if (!polygons.length) continue;
+      const pass: EngraveFillPass = { type: "engrave-fill", ...common, pxsize: row.pxsize, polygons };
+      passes.push(pass);
+    } else {
+      const polylines = vectorPolylines(scene.objects, color);
+      if (!polylines.length) continue;
+      const pass: VectorPass = { type: row.operation, ...common, polylines };
+      passes.push(pass);
+    }
+  }
+
+  return {
+    format: "greenhill-job",
+    version: 1,
+    name: scene.name.trim() || "Untitled design",
+    airAssist: opts.airAssist ?? true,
+    passes,
+  };
+}

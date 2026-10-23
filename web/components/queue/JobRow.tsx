@@ -1,0 +1,82 @@
+"use client";
+
+import { useState } from "react";
+import { formatDuration } from "@/lib/job";
+import { jobAction } from "@/lib/queue";
+import { availableAction, STATUS_LABEL, type JobStatus, type QueueJob } from "@/lib/queueModel";
+import { Button } from "../ui/Button";
+
+const PILL: Record<JobStatus, string> = {
+  queued: "bg-stone-100 text-stone-700",
+  loaded: "bg-teal-100 text-teal-800",
+  running: "bg-blue-100 text-blue-800",
+  paused: "bg-amber-100 text-amber-800",
+  done: "bg-teal-50 text-teal-700",
+  failed: "bg-red-100 text-red-800",
+  canceled: "bg-stone-100 text-stone-500",
+};
+
+interface Props {
+  job: QueueJob;
+  position?: number;
+  viewer: { id: string; isTeacher: boolean } | null;
+  onChanged(): void;
+}
+
+export function JobRow({ job, position, viewer, onChanged }: Props) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const action = viewer ? availableAction(job, viewer) : null;
+  const mineToo = viewer?.id === job.ownerId;
+  const owner = mineToo ? "You" : job.ownerName || job.ownerEmail || "Another student";
+  const showProgress = job.status === "running" || job.status === "paused";
+
+  const act = async () => {
+    if (!viewer || !action) return;
+    const question =
+      action === "cancel" ? `Remove “${job.name}” from the queue?` : `Stop “${job.name}”? The laser will stop and the job can't be resumed.`;
+    if (!confirm(question)) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await jobAction(job, action, viewer);
+      onChanged();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <li className={`rounded-xl bg-white p-4 ring-1 ${mineToo ? "ring-teal-300" : "ring-stone-200"}`}>
+      <div className="flex flex-wrap items-center gap-3">
+        {position !== undefined && <span className="grid h-7 w-7 place-items-center rounded-full bg-stone-100 text-xs font-bold text-stone-600">{position}</span>}
+        <div className="min-w-0 flex-1">
+          <p className="truncate font-medium">{job.name}</p>
+          <p className="truncate text-xs text-stone-500">
+            {owner}
+            {job.materialName && ` · ${job.materialName}`}
+            {job.estSeconds != null && ` · about ${formatDuration(job.estSeconds)}`}
+            {` · ${new Date(job.queuedAt).toLocaleString([], { dateStyle: "short", timeStyle: "short" })}`}
+          </p>
+        </div>
+        <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${PILL[job.status]}`}>
+          {job.stopRequested && showProgress ? "Stopping…" : STATUS_LABEL[job.status]}
+        </span>
+        {action && (
+          <Button size="sm" variant="danger" disabled={busy} onClick={() => void act()}>
+            {busy ? "…" : action === "cancel" ? "Cancel" : "Stop"}
+          </Button>
+        )}
+      </div>
+      {showProgress && (
+        <div className="mt-3 h-2 overflow-hidden rounded-full bg-stone-100" role="progressbar" aria-valuenow={Math.round(job.progress)} aria-valuemin={0} aria-valuemax={100} aria-label="Progress">
+          <div className={`h-full rounded-full ${job.status === "paused" ? "bg-amber-500" : "bg-blue-600"}`} style={{ width: `${job.progress}%` }} />
+        </div>
+      )}
+      {job.status === "failed" && job.error && <p className="mt-2 rounded-lg bg-red-50 p-2 text-sm text-red-800">Why it failed: {job.error}</p>}
+      {error && <p className="mt-2 text-sm text-red-700">{error}</p>}
+    </li>
+  );
+}

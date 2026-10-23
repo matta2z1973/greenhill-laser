@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!-- Created with Inkscape (http://www.inkscape.org/) -->
+<svg width="100mm" height="50mm" viewBox="0 0 200 100" version="1.1" xmlns="http://www.w3.org/2000/svg">
+  <g transform="translate(20,10)">
+    <g transform="scale(2)">
+      <rect x="0" y="0" width="10" height="5" style="fill:none;stroke:#00ff00;stroke-width:0.5"/>
+    </g>
+    <circle cx="100" cy="40" r="20" fill="red" stroke="none"/>
+  </g>
+</svg>

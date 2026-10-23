@@ -1,0 +1,12 @@
+{
+  "serial_port": "COM3",
+  "raster_bidir_offset_mm": 0.0,
+  "job_source": {
+    "type": "supabase",
+    "supabase_url": "https://ubzxxlhkkkkavjziqcyq.supabase.co",
+    "supabase_anon_key": "<anon key from the Supabase dashboard>",
+    "machine_email": "<machine account email>",
+    "machine_password": "<machine account password>",
+    "folder": "D:\\LaserJobs"
+  }
+}

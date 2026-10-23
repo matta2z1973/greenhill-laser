@@ -1,0 +1,37 @@
+{
+ "format": "greenhill-job",
+ "version": 1,
+ "name": "square",
+ "passes": [
+  {
+   "type": "cut",
+   "speed": 600,
+   "power": 80,
+   "repeat": 1,
+   "polylines": [
+    [
+     [
+      10,
+      10
+     ],
+     [
+      50,
+      10
+     ],
+     [
+      50,
+      50
+     ],
+     [
+      10,
+      50
+     ],
+     [
+      10,
+      10
+     ]
+    ]
+   ]
+  }
+ ]
+}

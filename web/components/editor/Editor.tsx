@@ -1,0 +1,101 @@
+"use client";
+
+import { useRef, useState, type DragEvent } from "react";
+import { useEditor } from "@/lib/editor/store";
+import { useView } from "@/lib/editor/viewStore";
+import { ACCEPTED_EXTENSIONS } from "@/lib/import";
+import { Icon } from "../ui/Icon";
+import { importFiles } from "./actions";
+import { ArrangePanel } from "./ArrangePanel";
+import { CanvasStage } from "./canvas/CanvasStage";
+import { EmptyState } from "./EmptyState";
+import { ErrorsDialog } from "./ErrorsDialog";
+import { useDraftAndMaterials, usePreviewBuilder, useShortcuts } from "./hooks";
+import { MaterialPicker } from "./MaterialPicker";
+import { OpenDialog } from "./OpenDialog";
+import { PreviewPanel } from "./PreviewPanel";
+import { StatusBar } from "./StatusBar";
+import { StepsPanel } from "./steps/StepsPanel";
+import { Toasts } from "./Toasts";
+import { TopBar } from "./TopBar";
+
+const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer.types).includes("Files");
+
+export default function Editor() {
+  useShortcuts();
+  usePreviewBuilder();
+  useDraftAndMaterials();
+
+  const empty = useEditor((s) => s.scene.objects.length === 0);
+  const preview = useEditor((s) => s.preview);
+  const [errors, setErrors] = useState<string[]>([]);
+  const [openDialog, setOpenDialog] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const pickerRef = useRef<HTMLInputElement>(null);
+
+  return (
+    <div
+      className="flex h-dvh flex-col bg-stone-100 text-stone-900"
+      onDragOver={(e) => {
+        if (!hasFiles(e)) return;
+        e.preventDefault();
+        setDragging(true);
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target || !e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false);
+      }}
+      onDrop={(e) => {
+        if (!hasFiles(e)) return;
+        e.preventDefault();
+        setDragging(false);
+        const at = useView.getState().controls?.clientToBed(e.clientX, e.clientY) ?? null;
+        void importFiles(Array.from(e.dataTransfer.files), at);
+      }}
+    >
+      <TopBar onErrors={setErrors} onOpen={() => setOpenDialog(true)} />
+
+      <div className="flex min-h-0 flex-1">
+        <aside className="flex w-80 shrink-0 flex-col border-r border-stone-200 bg-stone-50">
+          <MaterialPicker />
+          <StepsPanel />
+        </aside>
+
+        <main className="relative min-w-0 flex-1">
+          <CanvasStage />
+          {empty && <EmptyState onUpload={() => pickerRef.current?.click()} />}
+          <StatusBar />
+          {preview && (
+            <div className="pointer-events-none absolute left-1/2 top-8 -translate-x-1/2 rounded-full bg-stone-900/80 px-4 py-1.5 text-xs font-medium text-white">
+              Preview — numbers show the order the laser works in
+            </div>
+          )}
+          {dragging && (
+            <div className="pointer-events-none absolute inset-2 grid place-items-center rounded-2xl border-4 border-dashed border-teal-600 bg-teal-50/70">
+              <p className="flex items-center gap-2 text-lg font-semibold text-teal-900">
+                <Icon name="upload" className="h-6 w-6" /> Drop to add to the bed
+              </p>
+            </div>
+          )}
+        </main>
+
+        <aside className="w-72 shrink-0 overflow-y-auto border-l border-stone-200 bg-stone-50">{preview ? <PreviewPanel /> : <ArrangePanel />}</aside>
+      </div>
+
+      <input
+        ref={pickerRef}
+        type="file"
+        multiple
+        hidden
+        accept={ACCEPTED_EXTENSIONS.join(",")}
+        onChange={(e) => {
+          const files = Array.from(e.target.files ?? []);
+          e.target.value = "";
+          void importFiles(files);
+        }}
+      />
+      <Toasts />
+      <ErrorsDialog errors={errors} onClose={() => setErrors([])} />
+      <OpenDialog open={openDialog} onClose={() => setOpenDialog(false)} />
+    </div>
+  );
+}

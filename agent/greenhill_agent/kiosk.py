@@ -1,0 +1,119 @@
+"""Kiosk web server: the only place a job can be started (FastAPI on 127.0.0.1).
+
+Defences, because "start" moves a 100 W laser:
+- The server refuses to bind anything but a loopback address.
+- Every request must come from a loopback client and carry a loopback Host header
+  (blocks DNS-rebinding pages from reaching the API through the kiosk browser).
+- POSTs need the X-Greenhill-Kiosk header. Browsers only send custom headers
+  cross-origin after a CORS preflight, which we never approve, so other web pages
+  open on this PC cannot submit a Start.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, Request
+from fastapi.responses import HTMLResponse, JSONResponse, Response
+
+from .agent import Agent, AgentError
+
+KIOSK_HEADER = "x-greenhill-kiosk"
+_PAGE = Path(__file__).with_name("kiosk.html")
+_LOOPBACK_NAMES = {"localhost"}
+
+
+def is_loopback(host: str | None) -> bool:
+    if not host:
+        return False
+    if host in _LOOPBACK_NAMES:
+        return True
+    try:
+        return ipaddress.ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        return False
+
+
+def _host_without_port(host_header: str) -> str:
+    if host_header.startswith("["):  # [::1]:8765
+        return host_header.split("]")[0] + "]"
+    return host_header.rsplit(":", 1)[0] if host_header.count(":") == 1 else host_header
+
+
+def create_app(agent: Agent) -> FastAPI:
+    app = FastAPI(title="Greenhill Laser kiosk", docs_url=None, redoc_url=None, openapi_url=None)
+    page = _PAGE.read_text(encoding="utf-8")
+
+    @app.middleware("http")
+    async def local_only(request: Request, call_next):  # type: ignore[no-untyped-def]
+        client = request.client.host if request.client else None
+        host = _host_without_port(request.headers.get("host", ""))
+        if not is_loopback(client) or not is_loopback(host):
+            return JSONResponse({"error": "kiosk is local-only"}, status_code=403)
+        if request.method == "POST" and request.headers.get(KIOSK_HEADER) != "1":
+            return JSONResponse({"error": "missing kiosk header"}, status_code=403)
+        return await call_next(request)
+
+    def act(fn, *args: Any) -> JSONResponse:  # type: ignore[no-untyped-def]
+        try:
+            fn(*args)
+        except AgentError as e:
+            return JSONResponse({"ok": False, "error": str(e), "state": agent.snapshot()},
+                                status_code=409)
+        return JSONResponse({"ok": True, "state": agent.snapshot()})
+
+    @app.get("/", response_class=HTMLResponse)
+    def index() -> HTMLResponse:
+        return HTMLResponse(page, headers={"Cache-Control": "no-store"})
+
+    @app.get("/favicon.ico")
+    def favicon() -> Response:
+        return Response(status_code=204)
+
+    @app.get("/api/state")
+    def state() -> dict[str, Any]:
+        return agent.snapshot()
+
+    @app.post("/api/start")
+    def start() -> JSONResponse:
+        return act(agent.start)
+
+    @app.post("/api/pause")
+    def pause() -> JSONResponse:
+        return act(agent.pause)
+
+    @app.post("/api/resume")
+    def resume() -> JSONResponse:
+        return act(agent.resume)
+
+    @app.post("/api/stop")
+    def stop() -> JSONResponse:
+        return act(agent.stop)
+
+    @app.post("/api/home")
+    def home() -> JSONResponse:
+        return act(agent.home)
+
+    @app.post("/api/load/{job_id}")
+    def load(job_id: str) -> JSONResponse:
+        return act(agent.load, job_id)
+
+    @app.post("/api/unload")
+    def unload() -> JSONResponse:
+        return act(agent.unload)
+
+    @app.post("/api/refresh")
+    def refresh() -> JSONResponse:
+        return act(agent.refresh_queue)
+
+    return app
+
+
+def serve(agent: Agent, host: str, port: int) -> None:
+    if not is_loopback(host):
+        raise SystemExit(f"refusing to serve the kiosk on non-loopback address {host!r}")
+    import uvicorn
+
+    uvicorn.run(create_app(agent), host=host, port=port, log_level="warning")
