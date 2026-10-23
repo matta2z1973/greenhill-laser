@@ -38,6 +38,7 @@ const PATHS = {
   ungroup: "M3 3h8v8H3zM13 13h8v8h-8z",
   chevronDown: "m6 9 6 6 6-6",
   chevronRight: "m9 6 6 6-6 6",
+  chevronLeft: "m15 6-6 6 6 6",
 } as const;
 
 export type IconName = keyof typeof PATHS;

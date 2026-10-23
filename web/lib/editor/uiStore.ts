@@ -1,7 +1,27 @@
-/** Small per-session UI preferences (which step tiles are collapsed). */
+/** Small UI preferences: collapsed step tiles (per session) and open side panels (remembered). */
 import { create } from "zustand";
 
 const KEY = "greenhill-laser:collapsed-steps";
+const PANELS_KEY = "greenhill-laser:panels";
+
+export type PanelSide = "left" | "right";
+type Panels = Record<PanelSide, boolean>; // true = open
+
+function readPanels(): Panels {
+  try {
+    return { left: true, right: true, ...(JSON.parse(localStorage.getItem(PANELS_KEY) ?? "{}") as Partial<Panels>) };
+  } catch {
+    return { left: true, right: true };
+  }
+}
+
+function writePanels(v: Panels) {
+  try {
+    localStorage.setItem(PANELS_KEY, JSON.stringify(v));
+  } catch {
+    /* not remembered, still works */
+  }
+}
 
 function read(): Record<string, boolean> {
   try {
@@ -23,10 +43,18 @@ interface UiState {
   collapsed: Record<string, boolean>;
   setCollapsed(id: string, value: boolean): void;
   setAllCollapsed(ids: string[], value: boolean): void;
+  panels: Panels;
+  togglePanel(side: PanelSide): void;
 }
 
 export const useUi = create<UiState>()((set, get) => ({
   collapsed: typeof window === "undefined" ? {} : read(),
+  panels: typeof window === "undefined" ? { left: true, right: true } : readPanels(),
+  togglePanel(side) {
+    const panels = { ...get().panels, [side]: !get().panels[side] };
+    writePanels(panels);
+    set({ panels });
+  },
   setCollapsed(id, value) {
     const collapsed = { ...get().collapsed, [id]: value };
     write(collapsed);

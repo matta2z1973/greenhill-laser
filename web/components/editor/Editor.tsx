@@ -15,6 +15,7 @@ import { useDraftAndMaterials, usePreviewBuilder, useShortcuts } from "./hooks";
 import { MaterialPicker } from "./MaterialPicker";
 import { OpenDialog } from "./OpenDialog";
 import { PreviewPanel } from "./PreviewPanel";
+import { SidePanel } from "./SidePanel";
 import { StatusBar } from "./StatusBar";
 import { StepsPanel } from "./steps/StepsPanel";
 import { Toasts } from "./Toasts";
@@ -56,10 +57,10 @@ export default function Editor() {
       <TopBar onErrors={setErrors} onOpen={() => setOpenDialog(true)} />
 
       <div className="flex min-h-0 flex-1">
-        <aside className="flex w-80 shrink-0 flex-col border-r border-stone-200 bg-stone-50">
+        <SidePanel side="left" title="Steps" widthClass="w-80" className="flex flex-col">
           <MaterialPicker />
           <StepsPanel />
-        </aside>
+        </SidePanel>
 
         <main className="relative min-w-0 flex-1">
           <CanvasStage />
@@ -80,7 +81,10 @@ export default function Editor() {
           )}
         </main>
 
-        <aside className="w-72 shrink-0 overflow-y-auto border-l border-stone-200 bg-stone-50">{preview ? <PreviewPanel /> : <ArrangePanel />}</aside>
+        <SidePanel side="right" title={preview ? "Preview" : "Arrange"} widthClass="w-72">
+          {/* scroll inside, so the edge tab stays put */}
+          <div className="h-full overflow-y-auto">{preview ? <PreviewPanel /> : <ArrangePanel />}</div>
+        </SidePanel>
       </div>
 
       <input
