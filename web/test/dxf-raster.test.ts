@@ -9,9 +9,9 @@ describe("DXF import", () => {
   it("converts $INSUNITS inches to mm and flips y", () => {
     const red = design.shapes.find((s) => s.stroke === "#FF0000")!; // LINE on layer CUTS (ACI 1)
     expect(red.paths[0].points).toEqual([[0, 0], [25.4, 0]]);
-    const arc = design.shapes.find((s) => s.stroke === "#000000")!;
     // ARC centre (0,2in) r 1in from 0° to 90°: ends at (0, 3in) → y = -76.2 mm after flip
-    const ys = arc.paths.flatMap((p) => p.points.map((q) => q[1]));
+    const black = design.shapes.filter((s) => s.stroke === "#000000");
+    const ys = black.flatMap((s) => s.paths.flatMap((p) => p.points.map((q) => q[1])));
     expect(Math.min(...ys)).toBeCloseTo(-76.2, 6);
   });
 
@@ -23,8 +23,7 @@ describe("DXF import", () => {
   });
 
   it("turns a closed 2-vertex bulge polyline into a circle", () => {
-    const black = design.shapes.find((s) => s.stroke === "#000000")!;
-    const circle = black.paths.find((p) => p.closed)!;
+    const circle = design.shapes.filter((s) => s.stroke === "#000000").flatMap((s) => s.paths).find((p) => p.closed)!;
     const cx = 4.5 * 25.4;
     for (const [x, y] of circle.points) expect(Math.hypot(x - cx, y)).toBeCloseTo(12.7, 3);
   });

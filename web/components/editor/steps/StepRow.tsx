@@ -1,11 +1,12 @@
 "use client";
 
+import type { HTMLAttributes } from "react";
 import { useEditor } from "@/lib/editor/store";
+import { useUi } from "@/lib/editor/uiStore";
 import { DEFAULT_MACHINE } from "@/lib/machine";
-import { OPERATION_LABEL, rowLabel } from "@/lib/operations";
-import type { OperationRow, OperationType, SceneObject } from "@/lib/scene";
+import { OPERATION_LABEL, rowLabel, stepSummary } from "@/lib/operations";
+import { findById, type OperationRow, type OperationType, type SceneObject } from "@/lib/scene";
 import { PASS_COLORS } from "../canvas/draw";
-import { Button } from "../../ui/Button";
 import { Icon } from "../../ui/Icon";
 import { NumberField } from "../../ui/NumberField";
 
@@ -23,25 +24,30 @@ interface Props {
   row: OperationRow;
   objects: SceneObject[];
   number: number | null;
-  canMoveUp: boolean;
-  canMoveDown: boolean;
-  onMove(delta: -1 | 1): void;
-  onGrip(down: boolean): void;
+  dragging: boolean;
+  /** Pointer handlers that make the header the drag handle. */
+  handleProps: Pick<HTMLAttributes<HTMLElement>, "onPointerDown" | "onPointerMove" | "onPointerUp" | "onPointerCancel">;
 }
 
-export function StepRow({ row, objects, number, canMoveUp, canMoveDown, onMove, onGrip }: Props) {
+export function StepRow({ row, objects, number, dragging, handleProps }: Props) {
   const setRow = useEditor((s) => s.setRow);
   const setRowOperation = useEditor((s) => s.setRowOperation);
+  const collapsed = useUi((s) => !!s.collapsed[row.id]);
+  const setCollapsed = useUi((s) => s.setCollapsed);
   const ops = row.source.kind === "image" ? IMAGE_OPS : VECTOR_OPS;
-  const image = row.source.kind === "image" ? objects.find((o) => o.id === (row.source as { objectId: string }).objectId) : undefined;
+  const image = row.source.kind === "image" ? findById(objects, row.source.objectId) : undefined;
   const ignored = row.operation === "ignore";
+  const label = rowLabel(row, objects);
 
   return (
-    <div className={`rounded-xl border bg-white p-3 shadow-sm ${ignored ? "border-dashed border-stone-300 opacity-80" : "border-stone-200"}`}>
-      <div className="flex items-center gap-2">
-        <span className="cursor-grab text-stone-400" title="Drag to reorder" onPointerDown={() => onGrip(true)} onPointerUp={() => onGrip(false)}>
-          <Icon name="grip" className="h-4 w-4" />
-        </span>
+    <div className={`rounded-xl border bg-white shadow-sm ${ignored ? "border-dashed border-stone-300" : "border-stone-200"} ${dragging ? "ring-2 ring-teal-600" : ""}`}>
+      {/* Header = drag handle (touch-action: none so touch drags don't scroll the page). */}
+      <div
+        {...handleProps}
+        className={`flex touch-none select-none items-center gap-2 p-3 ${dragging ? "cursor-grabbing" : "cursor-grab"}`}
+        title="Drag to change the order"
+      >
+        <Icon name="grip" className="h-4 w-4 shrink-0 text-stone-400" />
         {number !== null ? (
           <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full text-[11px] font-bold text-white" style={{ background: PASS_COLORS[(number - 1) % PASS_COLORS.length] }}>
             {number}
@@ -53,42 +59,52 @@ export function StepRow({ row, objects, number, canMoveUp, canMoveDown, onMove, 
           <span className="h-5 w-5 shrink-0 rounded-md border border-stone-300" style={{ background: row.source.color }} />
         ) : (
           // eslint-disable-next-line @next/next/no-img-element -- data: URL thumbnail
-          image?.kind === "image" && <img src={image.src} alt="" className="h-5 w-5 shrink-0 rounded-md border border-stone-300 object-cover" />
+          image?.kind === "image" && <img src={image.src} alt="" className="h-5 w-5 shrink-0 rounded-md border border-stone-300 object-cover" draggable={false} />
         )}
-        <span className="min-w-0 flex-1 truncate text-sm font-medium" title={rowLabel(row, objects)}>
-          {rowLabel(row, objects)}
+        <span className="min-w-0 flex-1">
+          <span className={`block truncate text-sm font-medium ${ignored ? "text-stone-500" : ""}`} title={label}>
+            {label}
+          </span>
+          {collapsed && <span className="block truncate text-xs text-stone-500">{stepSummary(row)}</span>}
         </span>
-        <Button variant="ghost" size="sm" label="Move step up" onClick={() => onMove(-1)} disabled={!canMoveUp}>
-          ↑
-        </Button>
-        <Button variant="ghost" size="sm" label="Move step down" onClick={() => onMove(1)} disabled={!canMoveDown}>
-          ↓
-        </Button>
+        <button
+          type="button"
+          onClick={() => setCollapsed(row.id, !collapsed)}
+          aria-expanded={!collapsed}
+          aria-label={collapsed ? `Show settings for ${label}` : `Hide settings for ${label}`}
+          className="rounded-md p-1 text-stone-500 hover:bg-stone-100"
+        >
+          <Icon name={collapsed ? "chevronRight" : "chevronDown"} className="h-4 w-4" />
+        </button>
       </div>
 
-      <div role="radiogroup" aria-label="Operation" className="mt-2 grid gap-1 rounded-lg bg-stone-100 p-0.5" style={{ gridTemplateColumns: `repeat(${ops.length}, 1fr)` }}>
-        {ops.map((op) => (
-          <button
-            key={op}
-            type="button"
-            role="radio"
-            aria-checked={row.operation === op}
-            title={HELP[op]}
-            onClick={() => setRowOperation(row.id, op)}
-            className={`rounded-md px-1 py-1 text-xs font-semibold transition-colors ${row.operation === op ? "bg-white text-teal-800 shadow-sm" : "text-stone-600 hover:text-stone-900"}`}
-          >
-            {OPERATION_LABEL[op]}
-          </button>
-        ))}
-      </div>
+      {!collapsed && (
+        <div className="px-3 pb-3">
+          <div role="radiogroup" aria-label="Operation" className="grid gap-1 rounded-lg bg-stone-100 p-0.5" style={{ gridTemplateColumns: `repeat(${ops.length}, 1fr)` }}>
+            {ops.map((op) => (
+              <button
+                key={op}
+                type="button"
+                role="radio"
+                aria-checked={row.operation === op}
+                title={HELP[op]}
+                onClick={() => setRowOperation(row.id, op)}
+                className={`rounded-md px-1 py-1 text-xs font-semibold transition-colors ${row.operation === op ? "bg-white text-teal-800 shadow-sm" : "text-stone-600 hover:text-stone-900"}`}
+              >
+                {OPERATION_LABEL[op]}
+              </button>
+            ))}
+          </div>
 
-      {!ignored && (
-        <div className="mt-2 grid grid-cols-3 gap-2">
-          <NumberField label="Speed" unit="mm/min" value={row.speed} min={1} max={DEFAULT_MACHINE.maxFeedRate} step={50} decimals={0} onCommit={(v) => setRow(row.id, { speed: v }, "speed")} className="col-span-2" />
-          <NumberField label="Power" unit="%" value={row.power} min={0} max={100} step={1} decimals={1} onCommit={(v) => setRow(row.id, { power: v }, "power")} />
-          <NumberField label="Passes" value={row.passes} min={1} max={20} integer decimals={0} onCommit={(v) => setRow(row.id, { passes: v }, "passes")} />
-          {row.operation === "engrave" && (
-            <NumberField label="Line gap" unit="mm" value={row.pxsize} min={0.05} max={2} step={0.05} decimals={3} onCommit={(v) => setRow(row.id, { pxsize: v }, "pxsize")} className="col-span-2" />
+          {!ignored && (
+            <div className="mt-2 grid grid-cols-3 gap-2">
+              <NumberField label="Speed" unit="mm/min" value={row.speed} min={1} max={DEFAULT_MACHINE.maxFeedRate} step={50} decimals={0} onCommit={(v) => setRow(row.id, { speed: v }, "speed")} className="col-span-2" />
+              <NumberField label="Power" unit="%" value={row.power} min={0} max={100} step={1} decimals={1} onCommit={(v) => setRow(row.id, { power: v }, "power")} />
+              <NumberField label="Passes" value={row.passes} min={1} max={20} integer decimals={0} onCommit={(v) => setRow(row.id, { passes: v }, "passes")} />
+              {row.operation === "engrave" && (
+                <NumberField label="Line gap" unit="mm" value={row.pxsize} min={0.05} max={2} step={0.05} decimals={3} onCommit={(v) => setRow(row.id, { pxsize: v }, "pxsize")} className="col-span-2" />
+              )}
+            </div>
           )}
         </div>
       )}

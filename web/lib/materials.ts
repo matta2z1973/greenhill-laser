@@ -213,9 +213,11 @@ async function fetchRows(includeInactive: boolean): Promise<Material[]> {
 }
 
 /** Active presets for the editor. Falls back to the built-ins (and says so) if the request fails. */
-export async function getMaterials(): Promise<{ materials: Material[]; fallback: boolean }> {
+export async function getMaterials(timeoutMs = 8000): Promise<{ materials: Material[]; fallback: boolean }> {
   try {
-    const materials = await fetchRows(false);
+    // Don't leave the editor without presets if the network hangs (the client retries quietly).
+    const timeout = new Promise<never>((_, reject) => setTimeout(() => reject(new Error("timed out")), timeoutMs));
+    const materials = await Promise.race([fetchRows(false), timeout]);
     if (!materials.length) throw new Error("no active materials");
     slugToUuid = new Map(materials.map((m) => [m.id, m.dbId!]));
     return { materials, fallback: false };

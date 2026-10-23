@@ -13,5 +13,7 @@ export default defineConfig({
     // Child-process workers time out on some school Windows images (AV scanning); threads are fine.
     pool: "threads",
     include: ["test/**/*.test.ts"],
+    // Generous: pdf.js and jsdom start slowly on loaded school laptops.
+    testTimeout: 60_000,
   },
 });

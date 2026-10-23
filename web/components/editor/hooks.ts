@@ -37,16 +37,22 @@ export function useShortcuts() {
       } else if (mod && key === "d") {
         e.preventDefault();
         s.duplicateSelected();
+      } else if (mod && key === "g") {
+        e.preventDefault();
+        if (e.shiftKey) s.ungroupSelected();
+        else s.groupSelected();
       } else if (mod && key === "a") {
         e.preventDefault();
-        s.setSelection(s.scene.objects.map((o) => o.id));
+        s.selectAll();
       } else if (e.key === "Delete" || e.key === "Backspace") {
         if (s.selection.length) {
           e.preventDefault();
           s.deleteSelected();
         }
       } else if (e.key === "Escape") {
-        s.setSelection([]);
+        // Leave a group being edited first, then clear the selection.
+        if (s.focus.length) s.exitGroup();
+        else s.setSelection([]);
       } else if (e.key.startsWith("Arrow") && s.selection.length) {
         e.preventDefault();
         const step = e.shiftKey ? 10 : 1;

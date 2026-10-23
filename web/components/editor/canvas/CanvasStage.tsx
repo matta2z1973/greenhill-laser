@@ -55,7 +55,8 @@ export function CanvasStage() {
       <div className="overflow-hidden">
         <canvas ref={rulerYRef} aria-hidden />
       </div>
-      <div ref={hostRef} className="relative overflow-hidden" data-testid="bed">
+      {/* isolate: Fabric's z-indexes stay inside the bed, so overlays (empty state, status bar, banners) sit above it */}
+      <div ref={hostRef} className="relative isolate overflow-hidden" data-testid="bed">
         <canvas ref={gridRef} className="absolute left-0 top-0" style={{ zIndex: 0 }} aria-hidden />
         <canvas ref={fabricRef} />
         <canvas ref={overlayRef} className="pointer-events-none absolute left-0 top-0" style={{ zIndex: 2 }} aria-hidden />

@@ -1,66 +1,66 @@
-/** Turn importer output into scene objects and drop them onto the bed. */
-import {
-  boundsOfBox,
-  boundsOfPoints,
-  compose,
-  emptyBounds,
-  isEmptyBounds,
-  translate,
-  unionBounds,
-  type Bounds,
-  type Pt,
-} from "../geometry";
-import { newId, objectsBounds, type ImageObject, type SceneObject, type VectorObject } from "../scene";
-import { ImportError, type ImportedDesign } from "./types";
-
-/** Smallest natural box edge, so a perfectly straight line still has a selectable box. */
-const MIN_EXTENT = 0.01;
+/** Turn importer output into scene objects (keeping the file's grouping) and drop them onto the bed. */
+import { compose, isEmptyBounds, translate, type Pt } from "../geometry";
+import { newId, objectsBounds, type ImageObject, type SceneObject } from "../scene";
+import { makeGroup, splitShape, vectorFromShapes } from "../sceneTree";
+import { ImportError, type ImportedDesign, type ImportNode } from "./types";
 
 /**
- * Vectors from one file become one object; each bitmap becomes its own object (so it gets its
- * own Engrave row). The returned objects sit with their combined top-left at (0, 0).
+ * One file → usually one object: a group named after the file holding the designer's groups,
+ * down to one object per shape. Groups with a single child are unwrapped so Ungroup never
+ * produces a pointless level. The returned objects sit with their combined top-left at (0, 0).
  */
-export function designToObjects(design: ImportedDesign, name: string, idGen = newId): SceneObject[] {
-  const vb = emptyBounds();
-  for (const s of design.shapes) for (const p of s.paths) boundsOfPoints(p.points, vb);
-  let all: Bounds = vb;
-  for (const img of design.images) all = unionBounds(all, boundsOfBox(img.matrix, img.width, img.height));
-  if (isEmptyBounds(all)) {
+export function designToObjects(design: ImportedDesign, name: string, idGen: () => string = newId): SceneObject[] {
+  const root: ImportNode[] =
+    design.root ?? [
+      ...design.shapes.map((_, index): ImportNode => ({ type: "shape", index })),
+      ...design.images.map((_, index): ImportNode => ({ type: "image", index })),
+    ];
+  const multiImage = design.images.length > 1 || design.shapes.length > 0;
+
+  const build = (node: ImportNode): SceneObject[] => {
+    if (node.type === "shape") {
+      const shape = design.shapes[node.index];
+      if (!shape) return [];
+      return splitShape(shape).map((s) => {
+        const open = s.paths.every((p) => !p.closed);
+        return vectorFromShapes([s], node.name ?? (open ? "Line" : "Shape"), idGen());
+      });
+    }
+    if (node.type === "image") {
+      const img = design.images[node.index];
+      if (!img) return [];
+      const image: ImageObject = {
+        id: idGen(),
+        kind: "image",
+        // Same naming as before groups existed, so step labels stay stable.
+        name: node.name ?? (multiImage ? `${name} (image ${node.index + 1})` : name),
+        src: img.src,
+        pxWidth: img.pxWidth,
+        pxHeight: img.pxHeight,
+        width: img.width,
+        height: img.height,
+        matrix: img.matrix,
+      };
+      return [image];
+    }
+    const children = node.children.flatMap(build);
+    if (children.length <= 1) return children; // unwrap trivial groups
+    return [makeGroup(children, node.name ?? "Group", idGen())];
+  };
+
+  let objects = root.flatMap(build);
+  // Unwrap a lone top-level group (e.g. Illustrator's single "Layer 1") so the file group's
+  // first Ungroup shows the designer's groups.
+  while (objects.length === 1 && objects[0].kind === "group") {
+    const g = objects[0];
+    objects = g.children.map((c) => ({ ...c, matrix: compose(g.matrix, c.matrix) }));
+  }
+  if (!objects.length || isEmptyBounds(objectsBounds(objects))) {
     throw new ImportError(`We couldn't find anything to cut or engrave in "${name}".`);
   }
-
-  const objects: SceneObject[] = [];
-  if (!isEmptyBounds(vb)) {
-    const shift = ([x, y]: Pt): Pt => [x - vb.minX, y - vb.minY];
-    const vector: VectorObject = {
-      id: idGen(),
-      kind: "vector",
-      name,
-      width: Math.max(MIN_EXTENT, vb.maxX - vb.minX),
-      height: Math.max(MIN_EXTENT, vb.maxY - vb.minY),
-      matrix: translate(vb.minX - all.minX, vb.minY - all.minY),
-      shapes: design.shapes.map((s) => ({
-        ...s,
-        paths: s.paths.map((p) => ({ closed: p.closed, points: p.points.map(shift) })),
-      })),
-    };
-    objects.push(vector);
-  }
-  design.images.forEach((img, i) => {
-    const image: ImageObject = {
-      id: idGen(),
-      kind: "image",
-      name: design.images.length > 1 || objects.length ? `${name} (image ${i + 1})` : name,
-      src: img.src,
-      pxWidth: img.pxWidth,
-      pxHeight: img.pxHeight,
-      width: img.width,
-      height: img.height,
-      matrix: compose(translate(-all.minX, -all.minY), img.matrix),
-    };
-    objects.push(image);
-  });
-  return objects;
+  const top = objects.length === 1 ? { ...objects[0], name } : makeGroup(objects, name, idGen());
+  const b = objectsBounds([top]);
+  return [{ ...top, matrix: compose(translate(-b.minX, -b.minY), top.matrix) }];
 }
 
 export interface Placement {

@@ -161,3 +161,12 @@ describe("colours", () => {
     expect(parseColor("#ff000000")).toBeNull();
   });
 });
+
+describe("colour names", () => {
+  it("names exact colours plainly and near-misses with their code", async () => {
+    const { colorName } = await import("@/lib/import/color");
+    expect(colorName("#FF0000")).toBe("Red");
+    expect(colorName("#2C2E35")).toBe("Black (#2C2E35)"); // what pdf.js makes of CMYK 0/0/0/100
+    expect(colorName("#ED1C24")).toBe("Red (#ED1C24)");
+  });
+});

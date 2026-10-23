@@ -34,6 +34,10 @@ const PATHS = {
   alignCenterV: "M3 12h18M7 6h4v12H7zM13 8h4v8h-4z",
   alignBottom: "M3 20h18M7 6h4v10H7zM13 10h4v6h-4z",
   center: "M12 3v4M12 17v4M3 12h4M17 12h4M8 8h8v8H8z",
+  group: "M3 3h4M17 3h4M3 21h4M17 21h4M3 3v4M3 17v4M21 3v4M21 17v4M7 7h6v6H7zM11 11h6v6h-6z",
+  ungroup: "M3 3h8v8H3zM13 13h8v8h-8z",
+  chevronDown: "m6 9 6 6 6-6",
+  chevronRight: "m9 6 6 6-6 6",
 } as const;
 
 export type IconName = keyof typeof PATHS;

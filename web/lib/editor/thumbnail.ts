@@ -1,6 +1,6 @@
 /** Browser-only: a small PNG preview of a scene for the "My designs" list. */
 import { compose, scale, translate } from "../geometry";
-import { objectsBounds, type Scene } from "../scene";
+import { leaves, objectsBounds, type Scene } from "../scene";
 
 const W = 240;
 const H = 160;
@@ -33,8 +33,8 @@ export async function renderThumbnail(scene: Scene): Promise<Blob | null> {
     translate(-b.minX, -b.minY),
   );
 
-  for (const o of scene.objects) {
-    const m = compose(fit, o.matrix);
+  for (const { obj: o, world } of leaves(scene.objects)) {
+    const m = compose(fit, world);
     ctx.setTransform(m[0], m[1], m[2], m[3], m[4], m[5]);
     if (o.kind === "image") {
       const img = await loadImage(o.src);

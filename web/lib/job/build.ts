@@ -4,7 +4,7 @@
  */
 import { apply, axisScales, boundsOfBox, closeRing, roundMm, roundPt, type Mat, type Pt } from "../geometry";
 import { rowLabel, OPERATION_LABEL } from "../operations";
-import type { ImageObject, OperationRow, Scene, SceneObject, VectorObject } from "../scene";
+import { leaves, type ImageObject, type OperationRow, type Scene, type SceneObject } from "../scene";
 import type { EngraveFillPass, EngraveImagePass, GreenhillJob, JobImage, JobPt, Pass, VectorPass } from "./types";
 
 export interface BakeRequest {
@@ -30,12 +30,12 @@ const toJob = (m: Mat, pts: Pt[]): JobPt[] => pts.map((p) => roundPt(apply(m, p)
 
 function vectorPolylines(objects: SceneObject[], color: string): JobPt[][] {
   const out: JobPt[][] = [];
-  for (const o of objects) {
+  for (const { obj: o, world } of leaves(objects)) {
     if (o.kind !== "vector") continue;
     for (const s of o.shapes) {
       if (s.stroke !== color && s.fill !== color) continue;
       for (const p of s.paths) {
-        const pts = toJob(o.matrix, p.points);
+        const pts = toJob(world, p.points);
         if (pts.length >= 2) out.push(p.closed ? closeRing(pts) : pts);
       }
     }
@@ -50,14 +50,14 @@ function vectorPolylines(objects: SceneObject[], color: string): JobPt[][] {
  */
 function fillPolygons(objects: SceneObject[], color: string): JobPt[][][] {
   const out: JobPt[][][] = [];
-  for (const o of objects as VectorObject[]) {
+  for (const { obj: o, world } of leaves(objects)) {
     if (o.kind !== "vector") continue;
     for (const s of o.shapes) {
       const byFill = s.fill === color;
       if (!byFill && s.stroke !== color) continue;
       const rings = s.paths
         .filter((p) => byFill || p.closed)
-        .map((p) => closeRing(toJob(o.matrix, p.points)))
+        .map((p) => closeRing(toJob(world, p.points)))
         .filter((r) => r.length >= 4); // ≥ 3 distinct corners + closing point
       if (rings.length) out.push(rings);
     }
@@ -103,8 +103,10 @@ export async function buildJob(
 
     if (row.source.kind === "image") {
       const id = row.source.objectId;
-      const obj = scene.objects.find((o): o is ImageObject => o.id === id && o.kind === "image");
-      if (!obj) continue;
+      // Images may sit inside groups: bake with the full world matrix.
+      const ref = leaves(scene.objects).find((l) => l.obj.id === id && l.obj.kind === "image");
+      if (!ref) continue;
+      const obj = { ...(ref.obj as ImageObject), matrix: ref.world };
       const plan = imagePlan(obj, row.pxsize);
       const image: JobImage = { data: await bake({ object: obj, ...plan }), ...plan.box };
       const pass: EngraveImagePass = { type: "engrave-image", ...common, pxsize: row.pxsize, images: [image] };

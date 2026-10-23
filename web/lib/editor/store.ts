@@ -2,12 +2,17 @@
  * Editor state. The scene here is the single source of truth; the Fabric canvas only mirrors
  * it. Every scene change goes through `commit`, which records undo history and keeps the
  * Operations rows in sync with the colours/images in the design.
+ *
+ * Groups: `focus` is the path of group ids the student has double-clicked into (empty = top
+ * level). Selection, transforms, duplicate/delete and group/ungroup act on that level, and
+ * all matrices handed to/from the UI are world (bed) matrices.
  */
 import { create } from "zustand";
-import { multiply, translate, type Mat } from "../geometry";
-import { DEFAULT_MATERIAL_ID, getMaterial, type Material } from "../materials";
+import { IDENTITY, multiply, translate, type Mat } from "../geometry";
+import { BUILTIN_MATERIALS, DEFAULT_MATERIAL_ID, getMaterial, type Material } from "../materials";
 import { applyMaterial, moveRow, sortByRank, syncOperations, withOperation } from "../operations";
 import { emptyScene, newId, type OperationRow, type OperationType, type Scene, type SceneObject } from "../scene";
+import { cloneWithNewIds, groupObjects, levelOf, replaceLevel, toLocal, ungroupObjects, worldView } from "../sceneTree";
 
 const HISTORY_LIMIT = 100;
 /** Edits with the same key within this window merge into one undo step (e.g. typing "1200"). */
@@ -27,7 +32,10 @@ interface EditorState {
   past: Scene[];
   future: Scene[];
   lastEdit: { key: string; at: number } | null;
+  /** Ids of objects selected at the current level. */
   selection: string[];
+  /** Group path being edited (double-click to enter, Esc to leave). */
+  focus: string[];
   preview: boolean;
   materials: Material[];
   toasts: Toast[];
@@ -36,10 +44,16 @@ interface EditorState {
   undo(): void;
   redo(): void;
   setSelection(ids: string[]): void;
+  selectAll(): void;
   addObjects(objs: SceneObject[]): void;
+  /** World (bed) matrices for objects at the current level. */
   updateMatrices(update: Record<string, Mat>, coalesceKey?: string): void;
   deleteSelected(): void;
   duplicateSelected(): void;
+  groupSelected(): void;
+  ungroupSelected(): void;
+  enterGroup(id: string): void;
+  exitGroup(): void;
   setRow(id: string, patch: Partial<Pick<OperationRow, "speed" | "power" | "passes" | "pxsize">>, field: string): void;
   setRowOperation(id: string, op: OperationType): void;
   reorderRows(from: number, to: number): void;
@@ -55,141 +69,224 @@ interface EditorState {
 
 const materialOf = (s: { scene: Scene; materials: Material[] }) => getMaterial(s.scene.materialId, s.materials.length ? s.materials : undefined);
 
-export const useEditor = create<EditorState>()((set, get) => ({
-  scene: emptyScene(DEFAULT_MATERIAL_ID),
-  past: [],
-  future: [],
-  lastEdit: null,
-  selection: [],
-  preview: false,
-  materials: [],
-  toasts: [],
+/** The longest prefix of `focus` that still exists in `objects` (after undo, delete, …). */
+function validFocus(objects: SceneObject[], focus: string[]): string[] {
+  for (let n = focus.length; n > 0; n--) if (levelOf(objects, focus.slice(0, n))) return focus.slice(0, n);
+  return [];
+}
 
-  commit(fn, coalesceKey) {
-    const state = get();
-    let next = fn(state.scene);
-    if (next === state.scene) return;
-    if (next.objects !== state.scene.objects) {
-      next = { ...next, operations: syncOperations(next.operations, next.objects, materialOf({ ...state, scene: next }), next.manualOrder) };
-    }
-    const now = Date.now();
-    const merge = !!coalesceKey && state.lastEdit?.key === coalesceKey && now - state.lastEdit.at < COALESCE_MS;
-    const alive = new Set(next.objects.map((o) => o.id));
-    set({
-      scene: next,
-      past: merge ? state.past : [...state.past, state.scene].slice(-HISTORY_LIMIT),
-      future: [],
-      lastEdit: coalesceKey ? { key: coalesceKey, at: now } : null,
-      selection: state.selection.filter((id) => alive.has(id)),
-    });
-  },
+/** The level being edited, with its parent's world matrix. */
+export function currentLevel(s: Pick<EditorState, "scene" | "focus">) {
+  return levelOf(s.scene.objects, s.focus) ?? { children: s.scene.objects, parentWorld: IDENTITY };
+}
 
-  undo() {
-    const { past, scene, future } = get();
-    if (!past.length) return;
-    const prev = past[past.length - 1];
-    const alive = new Set(prev.objects.map((o) => o.id));
-    set({ scene: prev, past: past.slice(0, -1), future: [scene, ...future], lastEdit: null, selection: get().selection.filter((id) => alive.has(id)) });
-  },
-
-  redo() {
-    const { past, scene, future } = get();
-    if (!future.length) return;
-    const next = future[0];
-    const alive = new Set(next.objects.map((o) => o.id));
-    set({ scene: next, past: [...past, scene], future: future.slice(1), lastEdit: null, selection: get().selection.filter((id) => alive.has(id)) });
-  },
-
-  setSelection(ids) {
-    const cur = get().selection;
-    if (cur.length === ids.length && cur.every((id, i) => id === ids[i])) return;
-    set({ selection: ids });
-  },
-
-  addObjects(objs) {
-    if (!objs.length) return;
-    get().commit((s) => ({ ...s, objects: [...s.objects, ...objs] }));
-    set({ selection: objs.map((o) => o.id) });
-  },
-
-  updateMatrices(update, coalesceKey) {
-    const ids = Object.keys(update);
-    if (!ids.length) return;
-    get().commit((s) => ({ ...s, objects: s.objects.map((o) => (update[o.id] ? { ...o, matrix: update[o.id] } : o)) }), coalesceKey);
-  },
-
-  deleteSelected() {
-    const sel = new Set(get().selection);
-    if (!sel.size) return;
-    get().commit((s) => ({ ...s, objects: s.objects.filter((o) => !sel.has(o.id)) }));
-    set({ selection: [] });
-  },
-
-  duplicateSelected() {
-    const sel = new Set(get().selection);
-    const copies = get()
-      .scene.objects.filter((o) => sel.has(o.id))
-      .map((o) => ({ ...o, id: newId(), name: `${o.name} copy`, matrix: multiply(translate(10, 10), o.matrix) }));
-    get().addObjects(copies);
-  },
-
-  setRow(id, patch, field) {
-    get().commit((s) => ({ ...s, operations: s.operations.map((r) => (r.id === id ? { ...r, ...patch } : r)) }), `row:${id}:${field}`);
-  },
-
-  setRowOperation(id, op) {
-    const material = materialOf(get());
-    get().commit((s) => {
-      const rows = s.operations.map((r) => (r.id === id ? withOperation(r, op, material) : r));
-      return { ...s, operations: s.manualOrder ? rows : sortByRank(rows) };
-    });
-  },
-
-  reorderRows(from, to) {
-    if (from === to) return;
-    get().commit((s) => ({ ...s, operations: moveRow(s.operations, from, to), manualOrder: true }));
-  },
-
-  setMaterial(id) {
-    const material = getMaterial(id, get().materials.length ? get().materials : undefined);
-    get().commit((s) => ({ ...s, materialId: material.id, operations: applyMaterial(s.operations, material) }));
-  },
-
-  setMaterials(list) {
-    set({ materials: list });
-  },
-
-  setName(name) {
-    get().commit((s) => ({ ...s, name }), "name");
-  },
-
-  loadScene(scene) {
-    set({ scene, past: [], future: [], selection: [], lastEdit: null, preview: false });
-  },
-
-  newDesign() {
-    const materialId = get().scene.materialId;
-    get().loadScene(emptyScene(materialId));
-  },
-
-  setPreview(on) {
-    set({ preview: on });
-  },
-
-  toast(kind, text, link) {
-    const id = newId();
-    set({ toasts: [...get().toasts, { id, kind, text, link }].slice(-5) });
-    // Toasts with a link stay until dismissed so there is time to click them.
-    if (kind !== "error" && !link) setTimeout(() => get().dismissToast(id), kind === "warn" ? 9000 : 4000);
-  },
-
-  dismissToast(id) {
-    set({ toasts: get().toasts.filter((t) => t.id !== id) });
-  },
-}));
-
-/** Selected objects, in scene order. */
-export const selectedObjects = (s: Pick<EditorState, "scene" | "selection">) => {
+/** Selected objects as world-space copies (matrix = bed matrix), in stacking order. */
+export const selectedObjects = (s: Pick<EditorState, "scene" | "selection" | "focus">) => {
   const sel = new Set(s.selection);
-  return s.scene.objects.filter((o) => sel.has(o.id));
+  const { children, parentWorld } = currentLevel(s);
+  return worldView(children.filter((o) => sel.has(o.id)), parentWorld);
 };
+
+export const useEditor = create<EditorState>()((set, get) => {
+  /** Keep focus/selection consistent with a (possibly) new scene. */
+  const settle = (scene: Scene, selection = get().selection, focus = get().focus) => {
+    const f = validFocus(scene.objects, focus);
+    const level = levelOf(scene.objects, f)!.children;
+    const alive = new Set(level.map((o) => o.id));
+    return { focus: f, selection: f.length === focus.length ? selection.filter((id) => alive.has(id)) : [] };
+  };
+
+  /** Commit a change to the current level's children. */
+  const editLevel = (fn: (children: SceneObject[], parentWorld: Mat) => SceneObject[], coalesceKey?: string) => {
+    const { focus } = get();
+    const { parentWorld } = currentLevel(get());
+    get().commit((s) => ({ ...s, objects: replaceLevel(s.objects, focus, (ch) => fn(ch, parentWorld)) }), coalesceKey);
+  };
+
+  return {
+    scene: emptyScene(DEFAULT_MATERIAL_ID),
+    past: [],
+    future: [],
+    lastEdit: null,
+    selection: [],
+    focus: [],
+    preview: false,
+    // Built-ins until the database list arrives, so the picker is never empty.
+    materials: BUILTIN_MATERIALS,
+    toasts: [],
+
+    commit(fn, coalesceKey) {
+      const state = get();
+      let next = fn(state.scene);
+      if (next === state.scene) return;
+      if (next.objects !== state.scene.objects) {
+        next = { ...next, operations: syncOperations(next.operations, next.objects, materialOf({ ...state, scene: next }), next.manualOrder) };
+      }
+      const now = Date.now();
+      const merge = !!coalesceKey && state.lastEdit?.key === coalesceKey && now - state.lastEdit.at < COALESCE_MS;
+      set({
+        scene: next,
+        past: merge ? state.past : [...state.past, state.scene].slice(-HISTORY_LIMIT),
+        future: [],
+        lastEdit: coalesceKey ? { key: coalesceKey, at: now } : null,
+        ...settle(next),
+      });
+    },
+
+    undo() {
+      const { past, scene, future } = get();
+      if (!past.length) return;
+      const prev = past[past.length - 1];
+      set({ scene: prev, past: past.slice(0, -1), future: [scene, ...future], lastEdit: null, ...settle(prev) });
+    },
+
+    redo() {
+      const { past, scene, future } = get();
+      if (!future.length) return;
+      const next = future[0];
+      set({ scene: next, past: [...past, scene], future: future.slice(1), lastEdit: null, ...settle(next) });
+    },
+
+    setSelection(ids) {
+      const cur = get().selection;
+      if (cur.length === ids.length && cur.every((id, i) => id === ids[i])) return;
+      set({ selection: ids });
+    },
+
+    selectAll() {
+      set({ selection: currentLevel(get()).children.map((o) => o.id) });
+    },
+
+    addObjects(objs) {
+      if (!objs.length) return;
+      // New files always land at the top level.
+      set({ focus: [], selection: [] });
+      get().commit((s) => ({ ...s, objects: [...s.objects, ...objs] }));
+      set({ selection: objs.map((o) => o.id) });
+    },
+
+    updateMatrices(update, coalesceKey) {
+      if (!Object.keys(update).length) return;
+      editLevel((children, parentWorld) => children.map((c) => (update[c.id] ? { ...c, matrix: toLocal(update[c.id], parentWorld) } : c)), coalesceKey);
+    },
+
+    deleteSelected() {
+      const sel = new Set(get().selection);
+      if (!sel.size) return;
+      editLevel((children) => children.filter((o) => !sel.has(o.id)));
+      set({ selection: [] });
+    },
+
+    duplicateSelected() {
+      const sel = new Set(get().selection);
+      if (!sel.size) return;
+      const ids: string[] = [];
+      editLevel((children, parentWorld) => {
+        // Offset by 10 mm on the bed, whatever the group's own rotation/scale.
+        const shift = translate(10, 10);
+        const copies = children
+          .filter((o) => sel.has(o.id))
+          .map((o) => {
+            const c = cloneWithNewIds(o);
+            ids.push(c.id);
+            return { ...c, name: `${o.name} copy`, matrix: toLocal(multiply(shift, multiply(parentWorld, o.matrix)), parentWorld) };
+          });
+        return [...children, ...copies];
+      });
+      set({ selection: ids });
+    },
+
+    groupSelected() {
+      const { selection } = get();
+      if (selection.length < 2) return get().toast("info", "Select two or more things to group them (Shift-click or drag a box).");
+      let groupId: string | null = null;
+      editLevel((children) => {
+        const r = groupObjects(children, selection);
+        groupId = r.groupId;
+        return r.children;
+      });
+      if (groupId) set({ selection: [groupId] });
+    },
+
+    ungroupSelected() {
+      const { selection } = get();
+      if (!selection.length) return;
+      let newIds: string[] = [];
+      let changed = false;
+      editLevel((children) => {
+        const r = ungroupObjects(children, selection);
+        newIds = r.newIds;
+        changed = r.changed;
+        return changed ? r.children : children;
+      });
+      if (changed) set({ selection: newIds });
+      else get().toast("info", "That's already a single shape — there's nothing to ungroup.");
+    },
+
+    enterGroup(id) {
+      const o = currentLevel(get()).children.find((c) => c.id === id);
+      if (o?.kind !== "group") return;
+      set({ focus: [...get().focus, id], selection: [] });
+    },
+
+    exitGroup() {
+      const { focus } = get();
+      if (!focus.length) return;
+      set({ focus: focus.slice(0, -1), selection: [focus[focus.length - 1]] });
+    },
+
+    setRow(id, patch, field) {
+      get().commit((s) => ({ ...s, operations: s.operations.map((r) => (r.id === id ? { ...r, ...patch } : r)) }), `row:${id}:${field}`);
+    },
+
+    setRowOperation(id, op) {
+      const material = materialOf(get());
+      get().commit((s) => {
+        const rows = s.operations.map((r) => (r.id === id ? withOperation(r, op, material) : r));
+        return { ...s, operations: s.manualOrder ? rows : sortByRank(rows) };
+      });
+    },
+
+    reorderRows(from, to) {
+      if (from === to) return;
+      get().commit((s) => ({ ...s, operations: moveRow(s.operations, from, to), manualOrder: true }));
+    },
+
+    setMaterial(id) {
+      const material = getMaterial(id, get().materials.length ? get().materials : undefined);
+      get().commit((s) => ({ ...s, materialId: material.id, operations: applyMaterial(s.operations, material) }));
+    },
+
+    setMaterials(list) {
+      set({ materials: list });
+    },
+
+    setName(name) {
+      get().commit((s) => ({ ...s, name }), "name");
+    },
+
+    loadScene(scene) {
+      set({ scene, past: [], future: [], selection: [], focus: [], lastEdit: null, preview: false });
+    },
+
+    newDesign() {
+      const materialId = get().scene.materialId;
+      get().loadScene(emptyScene(materialId));
+    },
+
+    setPreview(on) {
+      set({ preview: on });
+    },
+
+    toast(kind, text, link) {
+      const id = newId();
+      set({ toasts: [...get().toasts, { id, kind, text, link }].slice(-5) });
+      // Toasts with a link stay until dismissed so there is time to click them.
+      if (kind !== "error" && !link) setTimeout(() => get().dismissToast(id), kind === "warn" ? 9000 : 4000);
+    },
+
+    dismissToast(id) {
+      set({ toasts: get().toasts.filter((t) => t.id !== id) });
+    },
+  };
+});

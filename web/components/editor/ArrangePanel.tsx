@@ -1,7 +1,6 @@
 "use client";
 
-import { useState } from "react";
-import { useShallow } from "zustand/react/shallow";
+import { useMemo, useState } from "react";
 import {
   alignOnBed,
   flip,
@@ -15,6 +14,7 @@ import {
 import { selectedObjects, useEditor } from "@/lib/editor/store";
 import { DEFAULT_MACHINE } from "@/lib/machine";
 import { isOffBed } from "@/lib/scene";
+import { canUngroup } from "@/lib/sceneTree";
 import { Button } from "../ui/Button";
 import { Icon, type IconName } from "../ui/Icon";
 import { NumberField } from "../ui/NumberField";
@@ -32,9 +32,13 @@ const ALIGN: { mode: AlignMode; icon: IconName; label: string }[] = [
 
 /** Numeric position/size/rotation for the selection, plus align, flip, duplicate, delete. */
 export function ArrangePanel() {
-  const objs = useEditor(useShallow(selectedObjects));
-  const total = useEditor((s) => s.scene.objects.length);
-  const { updateMatrices, duplicateSelected, deleteSelected, setSelection } = useEditor.getState();
+  const scene = useEditor((s) => s.scene);
+  const selection = useEditor((s) => s.selection);
+  const focus = useEditor((s) => s.focus);
+  // World-space copies of the selection (memoised: they are fresh objects each time).
+  const objs = useMemo(() => selectedObjects({ scene, selection, focus }), [scene, selection, focus]);
+  const total = scene.objects.length;
+  const { updateMatrices, duplicateSelected, deleteSelected, selectAll, groupSelected, ungroupSelected } = useEditor.getState();
   const [lockAspect, setLockAspect] = useState(true);
 
   if (!objs.length) {
@@ -43,13 +47,14 @@ export function ArrangePanel() {
         <h2 className="text-xs font-semibold uppercase tracking-wide">Arrange</h2>
         <p className="mt-2">Click a design on the bed to move, rotate or resize it. Shift-click or drag a box to select several.</p>
         {total > 0 && (
-          <Button size="sm" className="mt-3" onClick={() => setSelection(useEditor.getState().scene.objects.map((o) => o.id))}>
+          <Button size="sm" className="mt-3" onClick={selectAll}>
             Select all
           </Button>
         )}
         <ul className="mt-4 space-y-1 text-xs">
           <li><b>Arrow keys</b> nudge 1 mm (Shift: 10 mm)</li>
           <li><b>Shift</b> while rotating snaps to 15°</li>
+          <li><b>Double-click</b> a group to pick things inside it</li>
           <li><b>Scroll</b> to zoom, <b>Space + drag</b> to pan</li>
         </ul>
       </div>
@@ -112,7 +117,17 @@ export function ArrangePanel() {
         </div>
       </div>
 
-      <div className="flex gap-2 border-t border-stone-200 pt-4">
+      <div className="flex flex-wrap gap-2 border-t border-stone-200 pt-4">
+        {objs.length > 1 && (
+          <Button icon="group" onClick={groupSelected} title="Group (Ctrl+G)">
+            Group
+          </Button>
+        )}
+        {objs.some((o) => canUngroup(o)) && (
+          <Button icon="ungroup" onClick={ungroupSelected} title="Ungroup (Ctrl+Shift+G)">
+            Ungroup
+          </Button>
+        )}
         <Button icon="copy" onClick={duplicateSelected} title="Duplicate (Ctrl+D)">
           Duplicate
         </Button>

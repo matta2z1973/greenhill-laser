@@ -26,7 +26,7 @@ import { parseNumberList } from "./numbers";
 import { dataUrlBytes, rasterInfo } from "./raster";
 import { parsePathData, pointsToSubPath } from "./svgPath";
 import { parseTransform } from "./svgTransform";
-import { ImportError, type ImportedDesign, type ImportedImage } from "./types";
+import { ImportError, type ImportedDesign, type ImportedImage, type ImportNode } from "./types";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const XLINK_NS = "http://www.w3.org/1999/xlink";
@@ -146,6 +146,9 @@ class SvgWalker {
   private images: ImportedImage[] = [];
   private warnings = new Set<string>();
   private byId = new Map<string, Element>();
+  /** Grouping as written in the file; `cursor` is the children list currently being filled. */
+  private root: ImportNode[] = [];
+  private cursor: ImportNode[] = this.root;
 
   constructor(
     private doc: Document,
@@ -164,7 +167,7 @@ class SvgWalker {
   }
 
   result(): ImportedDesign {
-    return { shapes: this.shapes, images: this.images, warnings: [...this.warnings] };
+    return { shapes: this.shapes, images: this.images, root: this.root, warnings: [...this.warnings] };
   }
 
   private computeStyle(el: Element, parent: Style): Style {
@@ -242,10 +245,10 @@ class SvgWalker {
 
     switch (tag) {
       case "svg":
-        return this.walkChildren(el, multiply(local, this.nestedViewport(el)), style, depth);
+        return this.inGroup(el, () => this.walkChildren(el, multiply(local, this.nestedViewport(el)), style, depth));
       case "g":
       case "a":
-        return this.walkChildren(el, local, style, depth);
+        return this.inGroup(el, () => this.walkChildren(el, local, style, depth));
       case "switch": {
         // Render the first child the "browser" supports. Illustrator puts its private data in a
         // <foreignObject requiredExtensions=…> first and the real artwork in the next <g>.
@@ -260,14 +263,27 @@ class SvgWalker {
         return;
       }
       case "use":
-        return this.walkUse(el, local, style, depth);
+        return this.inGroup(el, () => this.walkUse(el, local, style, depth));
       case "image":
         return this.addImage(el, local, style);
       default: {
         const subpaths = shapeSubPaths(el, tag);
-        if (subpaths) this.addShape(subpaths, local, style, tag);
+        if (subpaths) this.addShape(el, subpaths, local, style, tag);
       }
     }
+  }
+
+  /** Collect what `body` emits into a group node named after the element. */
+  private inGroup(el: Element, body: () => void) {
+    const node: ImportNode = { type: "group", name: nodeName(el), children: [] };
+    const outer = this.cursor;
+    this.cursor = node.children;
+    try {
+      body();
+    } finally {
+      this.cursor = outer;
+    }
+    if (node.children.length) outer.push(node);
   }
 
   private walkChildren(el: Element, ctm: Mat, style: Style, depth: number) {
@@ -304,7 +320,7 @@ class SvgWalker {
     this.walk(target, m, style, depth + 1);
   }
 
-  private addShape(subpaths: SubPath[], ctm: Mat, style: Style, tag: string) {
+  private addShape(el: Element, subpaths: SubPath[], ctm: Mat, style: Style, tag: string) {
     if (style.visibility === "hidden" || style.visibility === "collapse") return;
     const strokeWidth = parseFloat(style["stroke-width"] ?? "1");
     let stroke = this.resolvePaint(style.stroke, style);
@@ -315,7 +331,9 @@ class SvgWalker {
     const paths = subpaths
       .map((sp) => flattenSubPath(transformSubPath(sp, ctm), this.tol))
       .filter((p) => p.points.length >= 2);
-    if (paths.length) this.shapes.push({ stroke, fill, paths });
+    if (!paths.length) return;
+    this.cursor.push({ type: "shape", index: this.shapes.length, name: nodeName(el) });
+    this.shapes.push({ stroke, fill, paths });
   }
 
   private addImage(el: Element, ctm: Mat, style: Style) {
@@ -342,8 +360,15 @@ class SvgWalker {
     const boxW = info.width * fit[0];
     const boxH = info.height * fit[3];
     const matrix = compose(ctm, translate(x + fit[4], y + fit[5]));
+    this.cursor.push({ type: "image", index: this.images.length, name: nodeName(el) });
     this.images.push({ src: href.trim(), pxWidth: info.width, pxHeight: info.height, width: boxW, height: boxH, matrix });
   }
+}
+
+/** A friendly name from the file (Illustrator data-name, Inkscape label, or id). */
+function nodeName(el: Element): string | undefined {
+  const n = el.getAttribute("data-name") ?? el.getAttribute("inkscape:label") ?? el.getAttribute("id");
+  return n?.trim() ? n.trim().replace(/_/g, " ") : undefined;
 }
 
 function hrefOf(el: Element): string | null {

@@ -9,6 +9,7 @@ import { importFiles } from "./actions";
 import { ArrangePanel } from "./ArrangePanel";
 import { CanvasStage } from "./canvas/CanvasStage";
 import { EmptyState } from "./EmptyState";
+import { GroupBanner } from "./GroupBanner";
 import { ErrorsDialog } from "./ErrorsDialog";
 import { useDraftAndMaterials, usePreviewBuilder, useShortcuts } from "./hooks";
 import { MaterialPicker } from "./MaterialPicker";
@@ -64,6 +65,7 @@ export default function Editor() {
           <CanvasStage />
           {empty && <EmptyState onUpload={() => pickerRef.current?.click()} />}
           <StatusBar />
+          {!preview && <GroupBanner />}
           {preview && (
             <div className="pointer-events-none absolute left-1/2 top-8 -translate-x-1/2 rounded-full bg-stone-900/80 px-4 py-1.5 text-xs font-medium text-white">
               Preview — numbers show the order the laser works in

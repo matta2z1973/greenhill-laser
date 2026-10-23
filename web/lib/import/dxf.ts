@@ -6,6 +6,7 @@
 import DxfParser from "dxf-parser";
 import {
   apply,
+  boundsOfPoints,
   bulgePoints,
   circularArcPoints,
   closeRing,
@@ -20,7 +21,7 @@ import {
   type Pt,
 } from "../geometry";
 import type { VectorShape } from "../scene";
-import { ImportError, type ImportedDesign } from "./types";
+import { ImportError, type ImportedDesign, type ImportNode } from "./types";
 
 /** mm per drawing unit for each $INSUNITS code. 0 (unitless) is treated as mm. */
 export const INSUNITS_MM: Record<number, number> = {
@@ -142,7 +143,19 @@ export function parseDxf(text: string, opts: DxfImportOptions = {}): ImportedDes
   const tol = opts.tolerance ?? DEFAULT_TOLERANCE_MM;
   const layers = dxf.tables?.layer?.layers ?? {};
   const warnings = new Set<string>();
-  const byColor = new Map<string, Polyline[]>();
+  // Layers (top level) and block inserts become groups; see finalize() for the leaves.
+  const layerContainers = new Map<string, Container>();
+  const topLevel: Container[] = [];
+  const containerFor = (layer: string | undefined): Container => {
+    const name = layer ?? "0";
+    let c = layerContainers.get(name);
+    if (!c) {
+      c = { name: `Layer ${name}`, entries: [] };
+      layerContainers.set(name, c);
+      topLevel.push(c);
+    }
+    return c;
+  };
 
   // Drawing units (y up) → mm (y down).
   const toMm: Mat = scale(unitMm, -unitMm);
@@ -157,15 +170,7 @@ export function parseDxf(text: string, opts: DxfImportOptions = {}): ImportedDes
     return hex(e.color);
   };
 
-  const emit = (color: string, pts: Pt[], closed: boolean, m: Mat) => {
-    const mm = dedupe(pts.map((p) => apply(m, p)));
-    if (mm.length < 2) return;
-    const list = byColor.get(color) ?? [];
-    list.push({ points: closed ? closeRing(mm) : mm, closed });
-    byColor.set(color, list);
-  };
-
-  const visit = (entities: Entity[], m: Mat, blockColor: string, depth: number) => {
+  const visit = (entities: Entity[], m: Mat, blockColor: string, depth: number, into: Container | null) => {
     if (depth > 16) return;
     // Tolerance in drawing units, accounting for the overall scale of this block reference.
     const tolUnits = tol / Math.max(1e-9, Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])));
@@ -174,6 +179,12 @@ export function parseDxf(text: string, opts: DxfImportOptions = {}): ImportedDes
       const layer = e.layer ? layers[e.layer] : undefined;
       if (layer && (layer.visible === false || layer.frozen)) continue;
       const color = displayColor(entityColor(e, blockColor));
+      const target = into ?? containerFor(e.layer);
+      const emit = (color: string, pts: Pt[], closed: boolean, m: Mat) => {
+        const mm = dedupe(pts.map((p) => apply(m, p)));
+        if (mm.length < 2) return;
+        target.entries.push({ color, poly: { points: closed ? closeRing(mm) : mm, closed } });
+      };
       switch (e.type) {
         case "LINE":
           if (e.vertices?.length === 2) emit(color, e.vertices.map((v) => [v.x, v.y] as Pt), false, m);
@@ -220,6 +231,8 @@ export function parseDxf(text: string, opts: DxfImportOptions = {}): ImportedDes
           const base = block.position ?? { x: 0, y: 0 };
           const cols = Math.max(1, e.columnCount ?? 1);
           const rows = Math.max(1, e.rowCount ?? 1);
+          const sub: Container = { name: e.name ?? "Block", entries: [] };
+          target.entries.push({ sub });
           for (let r = 0; r < rows; r++)
             for (let c = 0; c < cols; c++) {
               const pos = e.position ?? { x: 0, y: 0 };
@@ -232,7 +245,7 @@ export function parseDxf(text: string, opts: DxfImportOptions = {}): ImportedDes
                 scale(e.xScale ?? 1, e.yScale ?? 1),
                 translate(-base.x, -base.y),
               );
-              visit(block.entities, im, color, depth + 1);
+              visit(block.entities, im, color, depth + 1, sub);
             }
           break;
         }
@@ -248,12 +261,83 @@ export function parseDxf(text: string, opts: DxfImportOptions = {}): ImportedDes
     }
   };
 
-  visit(dxf.entities ?? [], toMm, "#000000", 0);
+  visit(dxf.entities ?? [], toMm, "#000000", 0, null);
 
   if (insUnits === 0) {
     warnings.add("This DXF doesn't say what units it uses, so we assumed millimetres. Check the size and rescale if needed.");
   }
-  const shapes: VectorShape[] = [...byColor.entries()].map(([color, paths]) => ({ stroke: color, fill: null, paths }));
-  return { shapes, images: [], warnings: [...warnings] };
+  const shapes: VectorShape[] = [];
+  const root = topLevel.map((c) => finalize(c, shapes)).filter((n) => n.children.length);
+  return { shapes, images: [], root, warnings: [...warnings] };
+}
+
+// ---- grouping ---------------------------------------------------------------------------------
+
+interface Container {
+  name: string;
+  entries: ({ color: string; poly: Polyline } | { sub: Container })[];
+}
+
+/** Even-odd ring test (ray casting). */
+function pointInRing([x, y]: Pt, ring: Pt[]): boolean {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i];
+    const [xj, yj] = ring[j];
+    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
+const ringArea = (r: Pt[]) => Math.abs(r.reduce((s, [x, y], i) => { const [x2, y2] = r[(i + 1) % r.length]; return s + x * y2 - x2 * y; }, 0)) / 2;
+
+/**
+ * Bottom-level objects of one layer/block: each open entity alone; closed loops of the same
+ * colour that nest inside each other stay together (a part with its holes), so engraving keeps
+ * the holes (even-odd) as before. Order follows the drawing order.
+ */
+function finalize(c: Container, shapes: VectorShape[]): Extract<ImportNode, { type: "group" }> {
+  type Item = { order: number; node: ImportNode | null; color?: string; paths?: Polyline[] };
+  const items: Item[] = [];
+  const closedByColor = new Map<string, { order: number; poly: Polyline }[]>();
+  c.entries.forEach((e, order) => {
+    if ("sub" in e) items.push({ order, node: finalize(e.sub, shapes) });
+    else if (!e.poly.closed) items.push({ order, node: null, color: e.color, paths: [e.poly] });
+    else {
+      const list = closedByColor.get(e.color) ?? [];
+      list.push({ order, poly: e.poly });
+      closedByColor.set(e.color, list);
+    }
+  });
+
+  for (const [color, rings] of closedByColor) {
+    const info = rings.map((r) => ({ ...r, area: ringArea(r.poly.points), box: boundsOfPoints(r.poly.points) }));
+    const parent = info.map(() => -1);
+    if (info.length <= 2000) {
+      info.forEach((a, i) => {
+        let best = -1;
+        info.forEach((b, j) => {
+          if (i === j || b.area <= a.area) return;
+          const inBox = a.box.minX >= b.box.minX && a.box.maxX <= b.box.maxX && a.box.minY >= b.box.minY && a.box.maxY <= b.box.maxY;
+          if (inBox && pointInRing(a.poly.points[0], b.poly.points) && (best < 0 || b.area < info[best].area)) best = j;
+        });
+        parent[i] = best;
+      });
+    }
+    const rootOf = (i: number): number => (parent[i] < 0 ? i : rootOf(parent[i]));
+    const clusters = new Map<number, number[]>();
+    info.forEach((_, i) => clusters.set(rootOf(i), [...(clusters.get(rootOf(i)) ?? []), i]));
+    for (const members of clusters.values()) {
+      items.push({ order: Math.min(...members.map((i) => info[i].order)), node: null, color, paths: members.sort((a, b) => info[a].order - info[b].order).map((i) => info[i].poly) });
+    }
+  }
+
+  items.sort((a, b) => a.order - b.order);
+  const children = items.map((it): ImportNode => {
+    if (it.node) return it.node;
+    shapes.push({ stroke: it.color!, fill: null, paths: it.paths! });
+    return { type: "shape", index: shapes.length - 1 };
+  });
+  return { type: "group", name: c.name, children: children.filter((n) => n.type !== "group" || n.children.length) };
 }
 

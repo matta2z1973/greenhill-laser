@@ -66,9 +66,31 @@ export function parseColor(input: string | null | undefined): string | null | un
   return undefined;
 }
 
-/** Friendly name for the Operations panel ("Red", "Blue", or the hex code). */
+/** Plain colour words students know, for naming near-misses (e.g. CMYK black → #2C2E35). */
+const BASIC: [string, string][] = [
+  ["Black", "#000000"], ["White", "#FFFFFF"], ["Gray", "#808080"], ["Red", "#FF0000"], ["Orange", "#FFA500"],
+  ["Yellow", "#FFFF00"], ["Green", "#00A000"], ["Cyan", "#00FFFF"], ["Blue", "#0000FF"], ["Purple", "#800080"],
+  ["Magenta", "#FF00FF"], ["Pink", "#FFC0CB"], ["Brown", "#8B4513"],
+];
+
+const rgbOf = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+
+/**
+ * Friendly name for the Operations panel: "Red" for exact named colours, otherwise the nearest
+ * plain colour plus the code, e.g. "Black (#2C2E35)", so similar colours are still told apart.
+ */
 export function colorName(hex: string): string {
-  const exact = Object.entries(NAMED).find(([, h]) => h === hex.toUpperCase());
+  const up = hex.toUpperCase();
+  const exact = Object.entries(NAMED).find(([, h]) => h === up);
   if (exact) return exact[0][0].toUpperCase() + exact[0].slice(1);
-  return hex.toUpperCase();
+  if (!/^#[0-9A-F]{6}$/.test(up)) return up;
+  const [r, g, b] = rgbOf(up);
+  let best = BASIC[0];
+  let bestD = Infinity;
+  for (const entry of BASIC) {
+    const [r2, g2, b2] = rgbOf(entry[1]);
+    const d = (r - r2) ** 2 + (g - g2) ** 2 + (b - b2) ** 2;
+    if (d < bestD) [best, bestD] = [entry, d];
+  }
+  return `${best[0]} (${up})`;
 }

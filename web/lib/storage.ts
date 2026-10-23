@@ -5,7 +5,7 @@
  * - A local auto-draft in localStorage as a crash guard.
  */
 import { materialUuid } from "./materials";
-import type { Scene } from "./scene";
+import { migrateScene, type Scene } from "./scene";
 import { getSupabase, requireUserId } from "./supabase/client";
 
 const BUCKET = "designs";
@@ -20,10 +20,8 @@ export interface DesignSummary {
   thumbnailUrl: string | null;
 }
 
-export function isScene(v: unknown): v is Scene {
-  const s = v as Scene;
-  return !!s && s.format === "greenhill-scene" && s.version === 1 && Array.isArray(s.objects);
-}
+/** Accepts v1 and v2 scenes (v1 is migrated to v2). */
+export const toScene = (v: unknown): Scene | null => migrateScene(v);
 
 // ---- pure helpers (unit-tested) -------------------------------------------------------------
 
@@ -109,8 +107,8 @@ export async function loadDesign(id: string): Promise<Scene> {
   if (error || !row?.scene_path) throw new Error("That design couldn't be found.");
   const file = await sb.storage.from(BUCKET).download(row.scene_path);
   if (file.error || !file.data) throw new Error("That design's file couldn't be downloaded.");
-  const scene = JSON.parse(await file.data.text());
-  if (!isScene(scene)) throw new Error("That design file is damaged.");
+  const scene = toScene(JSON.parse(await file.data.text()));
+  if (!scene) throw new Error("That design file is damaged.");
   // The row is the source of truth for the name (renames don't rewrite the file).
   return { ...scene, name: row.name };
 }
@@ -151,8 +149,7 @@ export function saveDraft(scene: Scene): void {
 
 export function loadDraft(): Scene | null {
   try {
-    const v = JSON.parse(localStorage.getItem(DRAFT_KEY) ?? "null");
-    return isScene(v) ? v : null;
+    return toScene(JSON.parse(localStorage.getItem(DRAFT_KEY) ?? "null"));
   } catch {
     return null;
   }
@@ -160,7 +157,7 @@ export function loadDraft(): Scene | null {
 
 /** Parse a scene from a file the user picked. */
 export function parseSceneJson(text: string): Scene {
-  const v = JSON.parse(text);
-  if (!isScene(v)) throw new Error("That file isn't a saved Greenhill Laser design.");
+  const v = toScene(JSON.parse(text));
+  if (!v) throw new Error("That file isn't a saved Greenhill Laser design.");
   return v;
 }

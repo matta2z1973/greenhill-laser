@@ -4,8 +4,9 @@
  */
 import { ActiveSelection, Canvas, Point, type FabricObject } from "fabric";
 import { useEffect, type RefObject } from "react";
-import { matricesEqual, type Mat, type Pt } from "@/lib/geometry";
-import { useEditor } from "@/lib/editor/store";
+import { matricesEqual, multiply, type Mat, type Pt } from "@/lib/geometry";
+import { currentLevel, useEditor } from "@/lib/editor/store";
+import { contextObjects } from "@/lib/sceneTree";
 import { screenToBed, useView } from "@/lib/editor/viewStore";
 import { DEFAULT_MACHINE } from "@/lib/machine";
 import { isOffBed } from "@/lib/scene";
@@ -89,32 +90,40 @@ export function useFabricStage(hostRef: RefObject<HTMLDivElement | null>, elRef:
     };
 
     const reconcile = () => {
-      const { scene, selection } = useEditor.getState();
+      const state = useEditor.getState();
+      const { children, parentWorld } = currentLevel(state);
+      // Inside a group, everything else is drawn faded and can't be clicked.
+      const items = [
+        ...(state.focus.length ? contextObjects(state.scene.objects, state.focus) : []).map((o) => ({ key: `ctx:${o.id}`, src: o, world: o.matrix, live: false })),
+        ...children.map((o) => ({ key: o.id, src: o, world: multiply(parentWorld, o.matrix), live: true })),
+      ];
       syncing = true;
       try {
         const existing = byId();
-        const changed = scene.objects.some((o) => {
-          const f = existing.get(o.id);
-          return !f || !matricesEqual(f.sceneMatrix(), o.matrix);
+        const keys = new Set(items.map((it) => it.key));
+        const changed = items.some((it) => {
+          const f = existing.get(it.key);
+          return !f || !matricesEqual(f.sceneMatrix(), it.world);
         });
-        const removed = [...existing.keys()].some((id) => !scene.objects.find((o) => o.id === id));
+        const removed = [...existing.keys()].some((k) => !keys.has(k));
         // Children of a multi-selection have group-relative transforms: dissolve it first.
         if ((changed || removed) && canvas.getActiveObject() instanceof ActiveSelection) canvas.discardActiveObject();
 
-        const alive = new Set(scene.objects.map((o) => o.id));
-        for (const [id, f] of existing) if (!alive.has(id)) canvas.remove(f);
-        scene.objects.forEach((o, index) => {
-          let f = existing.get(o.id);
+        for (const [k, f] of existing) if (!keys.has(k)) canvas.remove(f);
+        items.forEach((it, index) => {
+          let f = existing.get(it.key);
           if (!f) {
-            f = new DesignObject(o, () => canvas.requestRenderAll());
+            f = new DesignObject(it.src, () => canvas.requestRenderAll());
+            f.gid = it.key;
             canvas.add(f);
           }
-          f.source = o;
-          if (!matricesEqual(f.sceneMatrix(), o.matrix)) f.setSceneMatrix(o.matrix);
-          f.offBed = isOffBed(o, bed.bedWidth, bed.bedHeight);
+          f.setSource(it.src);
+          if (!matricesEqual(f.sceneMatrix(), it.world)) f.setSceneMatrix(it.world);
+          f.set({ selectable: it.live, evented: it.live, opacity: it.live ? 1 : 0.3, hoverCursor: it.live ? null : "default" });
+          f.offBed = it.live && isOffBed(it.src, bed.bedWidth, bed.bedHeight, it.live ? parentWorld : undefined);
           if (canvas.getObjects().indexOf(f) !== index) canvas.moveObjectTo(f, index);
         });
-        applySelection(selection);
+        applySelection(state.selection);
       } finally {
         syncing = false;
       }
@@ -122,7 +131,7 @@ export function useFabricStage(hostRef: RefObject<HTMLDivElement | null>, elRef:
     };
     reconcile();
     const unsubscribe = useEditor.subscribe((s, prev) => {
-      if (s.scene.objects !== prev.scene.objects || s.selection !== prev.selection) reconcile();
+      if (s.scene.objects !== prev.scene.objects || s.selection !== prev.selection || s.focus !== prev.focus) reconcile();
     });
 
     // ---- Fabric → store ------------------------------------------------------------------
@@ -139,6 +148,14 @@ export function useFabricStage(hostRef: RefObject<HTMLDivElement | null>, elRef:
       const update: Record<string, Mat> = {};
       for (const o of objs) if (o instanceof DesignObject) update[o.gid] = o.sceneMatrix();
       useEditor.getState().updateMatrices(update);
+    });
+
+    // Double-click a group to edit inside it (like Illustrator); double-click outside to leave.
+    canvas.on("mouse:dblclick", ({ target }) => {
+      const s = useEditor.getState();
+      if (s.preview) return;
+      if (target instanceof DesignObject && target.selectable && target.source.kind === "group") s.enterGroup(target.gid);
+      else if (!target || !target.selectable) s.exitGroup();
     });
 
     // Shift while rotating snaps to 15° steps.

@@ -18,9 +18,10 @@ export function TopBar({ onErrors, onOpen }: Props) {
   const name = useEditor((s) => s.scene.name);
   const canUndo = useEditor((s) => s.past.length > 0);
   const canRedo = useEditor((s) => s.future.length > 0);
+  const selCount = useEditor((s) => s.selection.length);
   const preview = useEditor((s) => s.preview);
   const hasObjects = useEditor((s) => s.scene.objects.length > 0);
-  const { undo, redo, setName, setPreview, newDesign } = useEditor.getState();
+  const { undo, redo, setName, setPreview, newDesign, groupSelected, ungroupSelected } = useEditor.getState();
   const fileRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState<"download" | "queue" | null>(null);
 
@@ -45,6 +46,8 @@ export function TopBar({ onErrors, onOpen }: Props) {
       <div className="flex items-center gap-1 border-l border-stone-200 pl-3">
         <Button variant="ghost" icon="undo" label="Undo (Ctrl+Z)" onClick={undo} disabled={!canUndo} />
         <Button variant="ghost" icon="redo" label="Redo (Ctrl+Shift+Z)" onClick={redo} disabled={!canRedo} />
+        <Button variant="ghost" icon="group" label="Group (Ctrl+G)" onClick={groupSelected} disabled={selCount < 2 || preview} />
+        <Button variant="ghost" icon="ungroup" label="Ungroup (Ctrl+Shift+G)" onClick={ungroupSelected} disabled={selCount < 1 || preview} />
       </div>
 
       <div className="flex items-center gap-1 border-l border-stone-200 pl-3">

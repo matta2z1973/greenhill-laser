@@ -1,13 +1,16 @@
 /**
  * The editable design ("scene"). Every object keeps its geometry in its own local mm space
- * (a box from (0,0) to (width,height)) plus one affine `matrix` that maps local → bed mm.
- * Move/rotate/scale only ever change the matrix, so the geometry is never re-sampled.
+ * (a box from (0,0) to (width,height)) plus one affine `matrix` that maps local → parent
+ * (the bed for top-level objects, the group's local space for group children).
+ * Move/rotate/scale only ever change matrices, so geometry is never re-sampled.
  */
 import {
   apply,
   boundsOfBox,
   emptyBounds,
   extendBounds,
+  IDENTITY,
+  multiply,
   unionBounds,
   type Bounds,
   type Mat,
@@ -28,6 +31,7 @@ interface BaseObject {
   /** Natural (local) box size. */
   width: number;
   height: number;
+  /** Local → parent space. */
   matrix: Mat;
 }
 
@@ -44,7 +48,14 @@ export interface ImageObject extends BaseObject {
   pxHeight: number;
 }
 
-export type SceneObject = VectorObject | ImageObject;
+/** Objects grouped together; children's matrices map into the group's local box. */
+export interface GroupObject extends BaseObject {
+  kind: "group";
+  children: SceneObject[];
+}
+
+export type LeafObject = VectorObject | ImageObject;
+export type SceneObject = LeafObject | GroupObject;
 
 export type OperationType = "cut" | "score" | "engrave" | "ignore";
 
@@ -63,9 +74,12 @@ export interface OperationRow {
   pxsize: number; // mm, engraves only
 }
 
+export const SCENE_VERSION = 2;
+
 export interface Scene {
   format: "greenhill-scene";
-  version: 1;
+  /** 2 added group objects. v1 scenes (no groups) load unchanged apart from the number. */
+  version: 2;
   id: string;
   name: string;
   materialId: string;
@@ -84,7 +98,7 @@ export function newId(): string {
 export function emptyScene(materialId: string): Scene {
   return {
     format: "greenhill-scene",
-    version: 1,
+    version: SCENE_VERSION,
     id: newId(),
     name: "Untitled design",
     materialId,
@@ -94,17 +108,60 @@ export function emptyScene(materialId: string): Scene {
   };
 }
 
-/** Exact axis-aligned bounds on the bed (transforms every vertex, so rotated circles stay tight). */
-export function objectBounds(obj: SceneObject): Bounds {
-  if (obj.kind === "image") return boundsOfBox(obj.matrix, obj.width, obj.height);
-  const b = emptyBounds();
-  for (const s of obj.shapes)
-    for (const p of s.paths) for (const pt of p.points) extendBounds(b, apply(obj.matrix, pt));
-  return b.maxX >= b.minX ? b : boundsOfBox(obj.matrix, obj.width, obj.height);
+/** Accepts saved v1 and v2 scenes and returns a v2 scene (or null if it isn't one). */
+export function migrateScene(v: unknown): Scene | null {
+  const s = v as { format?: string; version?: number; objects?: unknown };
+  if (!s || s.format !== "greenhill-scene" || !Array.isArray(s.objects)) return null;
+  if (s.version === 1 || s.version === 2) return { ...(s as Scene), version: SCENE_VERSION };
+  return null;
 }
 
-export function objectsBounds(objs: SceneObject[]): Bounds {
-  return objs.map(objectBounds).reduce(unionBounds, emptyBounds());
+/** A leaf with its full world (bed) matrix. */
+export interface LeafRef {
+  obj: LeafObject;
+  world: Mat;
+}
+
+/** Every vector/image leaf in drawing order, with group matrices composed in. */
+export function leaves(objects: SceneObject[], parent: Mat = IDENTITY, out: LeafRef[] = []): LeafRef[] {
+  for (const o of objects) {
+    const world = multiply(parent, o.matrix);
+    if (o.kind === "group") leaves(o.children, world, out);
+    else out.push({ obj: o, world });
+  }
+  return out;
+}
+
+/** Find an object anywhere in the tree. */
+export function findById(objects: SceneObject[], id: string): SceneObject | undefined {
+  for (const o of objects) {
+    if (o.id === id) return o;
+    if (o.kind === "group") {
+      const hit = findById(o.children, id);
+      if (hit) return hit;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Exact axis-aligned bounds in the parent's space (transforms every vertex, so rotated
+ * circles stay tight). `parent` maps the object's parent space onward (e.g. to the bed).
+ */
+export function objectBounds(obj: SceneObject, parent: Mat = IDENTITY): Bounds {
+  const m = multiply(parent, obj.matrix);
+  if (obj.kind === "image") return boundsOfBox(m, obj.width, obj.height);
+  if (obj.kind === "group") {
+    const b = obj.children.map((c) => objectBounds(c, m)).reduce(unionBounds, emptyBounds());
+    return b.maxX >= b.minX ? b : boundsOfBox(m, obj.width, obj.height);
+  }
+  const b = emptyBounds();
+  for (const s of obj.shapes) for (const p of s.paths) for (const pt of p.points) extendBounds(b, apply(m, pt));
+  return b.maxX >= b.minX ? b : boundsOfBox(m, obj.width, obj.height);
+}
+
+export function objectsBounds(objs: SceneObject[], parent: Mat = IDENTITY): Bounds {
+  return objs.map((o) => objectBounds(o, parent)).reduce(unionBounds, emptyBounds());
 }
 
 export interface ColorUsage {
@@ -121,9 +178,9 @@ export function colorUsage(objects: SceneObject[]): ColorUsage[] {
     u[key] = true;
     map.set(color, u);
   };
-  for (const o of objects) {
-    if (o.kind !== "vector") continue;
-    for (const s of o.shapes) {
+  for (const { obj } of leaves(objects)) {
+    if (obj.kind !== "vector") continue;
+    for (const s of obj.shapes) {
       if (s.stroke) touch(s.stroke, "stroke");
       if (s.fill) touch(s.fill, "fill");
     }
@@ -131,7 +188,7 @@ export function colorUsage(objects: SceneObject[]): ColorUsage[] {
   return [...map.values()];
 }
 
-export function isOffBed(obj: SceneObject, bedW: number, bedH: number, eps = 1e-6): boolean {
-  const b = objectBounds(obj);
+export function isOffBed(obj: SceneObject, bedW: number, bedH: number, parent: Mat = IDENTITY, eps = 1e-6): boolean {
+  const b = objectBounds(obj, parent);
   return b.minX < -eps || b.minY < -eps || b.maxX > bedW + eps || b.maxY > bedH + eps;
 }

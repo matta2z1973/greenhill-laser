@@ -4,7 +4,7 @@
  */
 import { colorName } from "./import/color";
 import type { Material } from "./materials";
-import { colorUsage, newId, type OperationRow, type OperationSource, type OperationType, type SceneObject } from "./scene";
+import { colorUsage, findById, leaves, newId, type OperationRow, type OperationSource, type OperationType, type SceneObject } from "./scene";
 
 /** Default pass order: engrave → score → cut (cutting last keeps parts from shifting). */
 export const OPERATION_RANK: Record<OperationType, number> = { engrave: 0, score: 1, cut: 2, ignore: 3 };
@@ -22,7 +22,7 @@ export function deriveSources(objects: SceneObject[]): SourceInfo[] {
     source: { kind: "color", color: u.color },
     defaultOp: u.fill && !u.stroke ? "engrave" : "cut",
   }));
-  for (const o of objects) if (o.kind === "image") out.push({ source: { kind: "image", objectId: o.id }, defaultOp: "engrave" });
+  for (const { obj } of leaves(objects)) if (obj.kind === "image") out.push({ source: { kind: "image", objectId: obj.id }, defaultOp: "engrave" });
   return out;
 }
 
@@ -83,7 +83,7 @@ export function moveRow(rows: OperationRow[], from: number, to: number): Operati
 export function rowLabel(row: OperationRow, objects: SceneObject[]): string {
   if (row.source.kind === "color") return colorName(row.source.color);
   const id = row.source.objectId;
-  return objects.find((o) => o.id === id)?.name ?? "Image";
+  return findById(objects, id)?.name ?? "Image";
 }
 
 export const OPERATION_LABEL: Record<OperationType, string> = {
@@ -92,3 +92,24 @@ export const OPERATION_LABEL: Record<OperationType, string> = {
   engrave: "Engrave",
   ignore: "Ignore",
 };
+
+/** One-line summary for a collapsed step tile, e.g. "Cut · 900 mm/min · 90%". */
+export function stepSummary(row: Pick<OperationRow, "operation" | "speed" | "power" | "passes" | "pxsize">): string {
+  if (row.operation === "ignore") return "Ignore · the laser skips this";
+  const parts = [OPERATION_LABEL[row.operation], `${row.speed} mm/min`, `${row.power}%`];
+  if (row.operation === "engrave") parts.push(`${row.pxsize} mm gap`);
+  if (row.passes > 1) parts.push(`${row.passes} passes`);
+  return parts.join(" · ");
+}
+
+/**
+ * Where a dragged tile lands: the number of *other* tiles whose middle is above the pointer.
+ * `mids` are the tiles' vertical midpoints in list order (including the dragged one).
+ */
+export function dropIndex(mids: number[], from: number, pointerY: number): number {
+  let n = 0;
+  mids.forEach((m, i) => {
+    if (i !== from && m < pointerY) n++;
+  });
+  return n;
+}

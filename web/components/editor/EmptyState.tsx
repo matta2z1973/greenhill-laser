@@ -12,11 +12,11 @@ export function EmptyState({ onUpload }: { onUpload(): void }) {
           <Icon name="upload" className="h-6 w-6" />
         </span>
         <h2 className="mt-3 text-lg font-semibold">Drop your design here</h2>
-        <p className="mt-1 text-sm text-stone-600">SVG, DXF, PNG or JPG. You can drop several files at once.</p>
+        <p className="mt-1 text-sm text-stone-600">Illustrator (.ai), PDF, SVG, DXF, PNG or JPG. You can drop several files at once.</p>
         <button type="button" onClick={onUpload} className="mt-4 rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-teal-800">
           Choose files…
         </button>
-        <p className="mt-4 text-xs text-stone-500">Using Illustrator? Choose File → Save As → SVG, and convert text to outlines first.</p>
+        <p className="mt-4 text-xs text-stone-500">Using Illustrator? Save as .ai or SVG — and turn text into shapes first (Type → Create Outlines).</p>
       </div>
     </div>
   );
