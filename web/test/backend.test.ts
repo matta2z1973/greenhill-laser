@@ -4,8 +4,10 @@ import { describe, expect, it } from "vitest";
 import { cleanCode, friendlyAuthError, isSchoolEmail, safeNextPath } from "@/lib/auth";
 import { BUILTIN_MATERIALS, materialFromRow, materialToRow, validateMaterial, type MaterialRow } from "@/lib/materials";
 import {
+  archiveWindow,
   availableAction,
   buildJobRow,
+  canDelete,
   deriveMachine,
   findDuplicate,
   jobFromRow,
@@ -103,6 +105,7 @@ describe("jobs", () => {
       design_id: null,
       material_id: "m",
       est_seconds: 84,
+      thumbnail_path: null,
       status: "queued",
       progress: 0,
     });
@@ -205,7 +208,7 @@ describe("sign-in helpers", () => {
 
 describe("queueing the same design again", () => {
   const job = (id: string, name: string, status: QueueJob["status"], ownerId = UID, queuedAt = "2026-10-24T10:00:00Z"): QueueJob => ({
-    id, name, ownerId, status, queuedAt, ownerName: null, ownerEmail: null, materialName: null, estSeconds: null, progress: 0, stopRequested: false, error: null, startedAt: null, finishedAt: null,
+    id, name, ownerId, status, queuedAt, ownerName: null, ownerEmail: null, materialName: null, estSeconds: null, progress: 0, stopRequested: false, error: null, startedAt: null, finishedAt: null, thumbnailPath: null,
   });
 
   it("finds the student's own waiting copy by name, ignoring case and other people", () => {
@@ -224,5 +227,30 @@ describe("queueing the same design again", () => {
     expect(nextVersionName("Keychain", ["Keychain"])).toBe("Keychain v2");
     expect(nextVersionName("Keychain", ["Keychain", "Keychain v2", "keychain v4", "Coaster v9"])).toBe("Keychain v5");
     expect(nextVersionName("Keychain v2", ["Keychain v2"])).toBe("Keychain v3");
+  });
+});
+
+describe("archive and delete", () => {
+  it("turns a filter into a time window", () => {
+    const now = new Date(2026, 9, 24, 15, 0);
+    expect(archiveWindow({ days: 2 }, now)).toEqual({ since: new Date(2026, 9, 22, 15, 0), until: null });
+    expect(archiveWindow({ date: "2026-10-20" }, now)).toEqual({ since: new Date(2026, 9, 20), until: new Date(2026, 9, 21) });
+  });
+
+  it("lets owners and teachers delete, never a job that is cutting", () => {
+    const me = { id: UID, isTeacher: false };
+    expect(canDelete({ status: "queued", ownerId: UID }, me)).toBe(true);
+    expect(canDelete({ status: "done", ownerId: UID }, me)).toBe(true);
+    expect(canDelete({ status: "done", ownerId: "other" }, me)).toBe(false);
+    expect(canDelete({ status: "done", ownerId: "other" }, { id: UID, isTeacher: true })).toBe(true);
+    expect(canDelete({ status: "running", ownerId: UID }, me)).toBe(false);
+    expect(canDelete({ status: "paused", ownerId: UID }, { id: UID, isTeacher: true })).toBe(false);
+    expect(canDelete({ status: "queued", ownerId: UID }, null)).toBe(false);
+  });
+
+  it("records the thumbnail path only when one was uploaded", () => {
+    const base = { id: "j1", uid: UID, name: "Box", designId: null, materialId: null, estSeconds: 10 };
+    expect(buildJobRow({ ...base, hasThumbnail: true }).thumbnail_path).toBe(`${UID}/j1.png`);
+    expect(buildJobRow(base).thumbnail_path).toBeNull();
   });
 });

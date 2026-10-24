@@ -98,7 +98,7 @@ def test_start_blocked_when_door_open(rig: Rig) -> None:
     assert rig.agent.state.run_state == "idle"
 
 
-def test_stop_marks_failed_and_next_start_clears_stop(rig: Rig) -> None:
+def test_stopped_job_goes_back_to_the_queue_and_next_start_clears_stop(rig: Rig) -> None:
     queue(rig)
     rig.sim.hold = True  # machine "busy" so the job can't finish before we stop it
     assert rig.client.post("/api/start", headers=HDR).status_code == 200
@@ -107,15 +107,20 @@ def test_stop_marks_failed_and_next_start_clears_stop(rig: Rig) -> None:
     assert rig.client.post("/api/resume", headers=HDR).status_code == 200
     assert rig.client.post("/api/stop", headers=HDR).status_code == 200
     rig.sim.hold = False
-    assert list((rig.folder / "failed").glob("coaster.*.error.txt"))
+    assert not (rig.folder / "failed").exists() or not list((rig.folder / "failed").iterdir())
+    assert (rig.folder / "coaster.json").exists()
+    assert "back in the queue" in rig.agent.state.message
     rig.wait(lambda: rig.machine.status().stops == frozenset({"requested"}))
 
-    queue(rig, "second.json")
-    assert rig.agent.state.loaded is not None
+    rig.agent.auto_load = False
+    rig.agent.refresh_queue()
+    entry = rig.client.get("/api/state").json()["queue"][0]
+    assert entry["id"] == "coaster.json" and "Stopped at the laser" in entry["note"]
+    rig.client.post("/api/load/coaster.json", headers=HDR)
     r = rig.client.post("/api/start", headers=HDR)  # leaves stop mode first
     assert r.status_code == 200, r.json()
     rig.wait(lambda: rig.agent.state.run_state == "idle")
-    assert list((rig.folder / "done").glob("second.*.json"))
+    assert list((rig.folder / "done").glob("coaster.*.json"))
 
 
 def test_invalid_job_is_rejected_with_message(rig: Rig) -> None:
@@ -224,3 +229,89 @@ def test_cannot_move_while_running(rig: Rig) -> None:
 
 def test_move_requires_post_header(rig: Rig) -> None:
     assert rig.client.post("/api/move?x=10&y=10").status_code == 403
+
+
+
+def test_thumbnail_and_bed_preview(rig: Rig) -> None:
+    rig.agent.auto_load = False
+    queue(rig, "a.json")
+    r = rig.client.get("/api/thumb/a.json")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("image/svg+xml")
+    assert b"<path" in r.content
+    assert rig.client.get("/api/loaded.svg").status_code == 404
+    rig.client.post("/api/load/a.json", headers=HDR)
+    r = rig.client.get("/api/loaded.svg")
+    assert r.status_code == 200 and b'viewBox="0 0 1220 610"' in r.content
+    assert rig.client.get("/api/thumb/a.json").status_code == 200  # claimed: drawn from memory
+    assert rig.client.get("/api/thumb/nope.json").status_code == 404
+
+
+def test_finished_jobs_appear_in_archive_and_can_be_deleted(rig: Rig) -> None:
+    queue(rig)
+    rig.wait(lambda: rig.ready())
+    rig.client.post("/api/start", headers=HDR)
+    rig.wait(lambda: rig.agent.state.run_state == "idle" and rig.agent.state.loaded is None)
+    jobs = rig.client.get("/api/archive").json()["jobs"]
+    assert len(jobs) == 1 and jobs[0]["status"] == "done" and jobs[0]["name"] == "Coaster"
+    archived = jobs[0]["id"]
+    assert archived.startswith("done/")
+    assert rig.client.get("/api/thumb/" + archived).status_code == 200
+    future = "2999-01-01T00:00:00Z"
+    assert rig.client.get(f"/api/archive?since={future}").json()["jobs"] == []
+    assert rig.client.post("/api/delete/" + archived, headers=HDR).status_code == 200
+    assert rig.client.get("/api/archive").json()["jobs"] == []
+    assert rig.client.post("/api/delete/done/..%2F..%2Fx.json", headers=HDR).status_code in (404, 409)
+
+
+def test_delete_queued_and_loaded_jobs_but_not_running(rig: Rig) -> None:
+    rig.agent.auto_load = False
+    queue(rig, "a.json")
+    queue(rig, "b.json")
+    assert rig.client.post("/api/delete/a.json", headers=HDR).status_code == 200
+    assert not (rig.folder / "a.json").exists()
+    rig.client.post("/api/load/b.json", headers=HDR)
+    assert rig.client.post("/api/delete/b.json", headers=HDR).status_code == 200  # unloads first
+    assert rig.agent.state.loaded is None and not (rig.folder / "b.json").exists()
+    queue(rig, "c.json")
+    rig.client.post("/api/load/c.json", headers=HDR)
+    rig.wait(lambda: not rig.agent.start_blockers())
+    rig.client.post("/api/start", headers=HDR)
+    r = rig.client.post("/api/delete/c.json", headers=HDR)
+    assert r.status_code == 409 and "Stop the job" in r.json()["error"]
+
+
+def test_queue_entries_carry_estimate_and_material(rig: Rig) -> None:
+    rig.agent.auto_load = False
+    queue(rig, "a.json")
+    entry = rig.client.get("/api/state").json()["queue"][0]
+    assert set(entry) >= {"est_seconds", "est_time", "material", "submitted_by"}
+
+
+def run_one(rig: Rig, name: str = "coaster.json") -> str:
+    """Queue, load, run to done; returns the archived id."""
+    rig.agent.auto_load = False
+    queue(rig, name)
+    rig.client.post(f"/api/load/{name}", headers=HDR)
+    rig.wait(lambda: not rig.agent.start_blockers())
+    rig.client.post("/api/start", headers=HDR)
+    rig.wait(lambda: rig.agent.state.run_state == "idle")
+    return rig.client.get("/api/archive").json()["jobs"][0]["id"]
+
+
+def test_archived_job_can_be_put_back_in_the_queue(rig: Rig) -> None:
+    archived = run_one(rig)
+    queue(rig, "other.json")
+    assert rig.client.post("/api/requeue/" + archived, headers=HDR).status_code == 200
+    ids = [q["id"] for q in rig.client.get("/api/state").json()["queue"]]
+    assert ids == ["other.json", "coaster.json"]  # end of the line, archive timestamp dropped
+    assert rig.client.get("/api/archive").json()["jobs"] == []
+    r = rig.client.post("/api/requeue/coaster.json", headers=HDR)
+    assert r.status_code == 409
+
+
+def test_archived_job_dropped_on_the_box_is_loaded(rig: Rig) -> None:
+    archived = run_one(rig)
+    (rig.folder / "coaster.json").write_text(json.dumps(JOB))  # a same-named job is waiting
+    r = rig.client.post(f"/api/requeue/{archived}?load=true", headers=HDR)
+    assert r.status_code == 200, r.json()
+    assert r.json()["state"]["job"]["id"] == "coaster-2.json"

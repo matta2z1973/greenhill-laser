@@ -8,6 +8,7 @@
 
 export type JobStatus = "queued" | "loaded" | "running" | "paused" | "done" | "failed" | "canceled";
 export const ACTIVE_STATUSES: JobStatus[] = ["queued", "loaded", "running", "paused"];
+export const ARCHIVE_STATUSES: JobStatus[] = ["done", "failed", "canceled"];
 
 export const STATUS_LABEL: Record<JobStatus, string> = {
   queued: "Waiting",
@@ -35,6 +36,8 @@ export interface QueueJob {
   queuedAt: string;
   startedAt: string | null;
   finishedAt: string | null;
+  /** Path in the `job-thumbs` bucket; null for jobs queued before thumbnails existed. */
+  thumbnailPath: string | null;
 }
 
 /** A `jobs` row with embedded `owner:profiles(...)` and `material:materials(name)`. */
@@ -50,6 +53,7 @@ export interface JobRow {
   queued_at: string;
   started_at: string | null;
   finished_at: string | null;
+  thumbnail_path?: string | null;
   owner?: { full_name: string | null; email: string } | null;
   material?: { name: string } | null;
 }
@@ -71,10 +75,12 @@ export function jobFromRow(r: JobRow): QueueJob {
     queuedAt: r.queued_at,
     startedAt: r.started_at,
     finishedAt: r.finished_at,
+    thumbnailPath: r.thumbnail_path ?? null,
   };
 }
 
 export const jobFilePath = (uid: string, jobId: string) => `${uid}/${jobId}.json`;
+export const jobThumbPath = (uid: string, jobId: string) => `${uid}/${jobId}.png`;
 
 /** The row a student inserts. RLS only accepts their own row, status 'queued', progress 0. */
 export function buildJobRow(input: {
@@ -84,6 +90,7 @@ export function buildJobRow(input: {
   designId: string | null;
   materialId: string | null;
   estSeconds: number | null;
+  hasThumbnail?: boolean;
 }) {
   return {
     id: input.id,
@@ -93,6 +100,7 @@ export function buildJobRow(input: {
     design_id: input.designId,
     material_id: input.materialId,
     est_seconds: input.estSeconds == null ? null : Math.max(0, Math.round(input.estSeconds)),
+    thumbnail_path: input.hasThumbnail ? jobThumbPath(input.uid, input.id) : null,
     status: "queued" as const,
     progress: 0,
   };
@@ -121,6 +129,31 @@ export function nextVersionName(name: string, existing: string[]): string {
     if (m && sameName(m[1], base)) top = Math.max(top, Number(m[2]));
   }
   return `${base} v${top + 1}`;
+}
+
+// ---- archive + delete ----------------------------------------------------------------------
+
+export type ArchiveRange = { days: number } | { date: string };
+export const ARCHIVE_PRESETS: { days: number; label: string }[] = [
+  { days: 1, label: "Last day" },
+  { days: 2, label: "2 days" },
+  { days: 7, label: "Week" },
+  { days: 31, label: "Month" },
+];
+
+/** [since, until) for the archive filter. A date means that whole local day. */
+export function archiveWindow(range: ArchiveRange, now: Date = new Date()): { since: Date; until: Date | null } {
+  if ("date" in range) {
+    const [y, m, d] = range.date.split("-").map(Number);
+    return { since: new Date(y, m - 1, d), until: new Date(y, m - 1, d + 1) };
+  }
+  return { since: new Date(now.getTime() - range.days * 86_400_000), until: null };
+}
+
+/** Owners delete their own jobs, teachers anyone's, but never one that is cutting. */
+export function canDelete(job: Pick<QueueJob, "status" | "ownerId">, viewer: { id: string; isTeacher: boolean } | null): boolean {
+  if (!viewer || job.status === "running" || job.status === "paused") return false;
+  return job.ownerId === viewer.id || viewer.isTeacher;
 }
 
 export type JobAction = "cancel" | "stop";

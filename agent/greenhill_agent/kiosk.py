@@ -13,9 +13,10 @@ from __future__ import annotations
 
 import ipaddress
 from pathlib import Path
+from datetime import datetime
 from typing import Any
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 
 from .agent import Agent, AgentError
@@ -103,6 +104,35 @@ def create_app(agent: Agent) -> FastAPI:
     @app.post("/api/move")
     def move(x: float, y: float) -> JSONResponse:
         return act(agent.move_to, x, y)
+
+    @app.get("/api/thumb/{job_id:path}")
+    def thumb(job_id: str) -> Response:
+        t = agent.thumbnail(job_id)
+        if t is None:
+            raise HTTPException(404)
+        return Response(t[0], media_type=t[1], headers={"Cache-Control": "max-age=300"})
+
+    @app.get("/api/loaded.svg")
+    def loaded_svg() -> Response:
+        svg = agent.loaded_bed_svg()
+        if svg is None:
+            raise HTTPException(404)
+        return Response(svg, media_type="image/svg+xml", headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/archive")
+    def archive(since: datetime | None = None, until: datetime | None = None) -> JSONResponse:
+        try:
+            return JSONResponse({"ok": True, "jobs": agent.archive(since, until)})
+        except AgentError as e:
+            return JSONResponse({"ok": False, "error": str(e)}, status_code=409)
+
+    @app.post("/api/requeue/{job_id:path}")
+    def requeue(job_id: str, load: bool = False) -> JSONResponse:
+        return act(agent.requeue, job_id, load)
+
+    @app.post("/api/delete/{job_id:path}")
+    def delete(job_id: str) -> JSONResponse:
+        return act(agent.delete, job_id)
 
     @app.post("/api/load/{job_id}")
     def load(job_id: str) -> JSONResponse:

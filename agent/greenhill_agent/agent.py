@@ -11,11 +11,13 @@ import logging
 import threading
 import time
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Callable
 
 from .compiler import CompiledJob, JobValidationError, compile_job, estimate, format_duration
 from .driveboard.protocol import STOP_MESSAGES
 from .jobsource import JobSource, JobSourceError, RemoteFlags
+from .preview import bed_svg, thumbnail_svg
 from .machine import Machine
 from .ops import Absolute, Move, SetFeedrate, SetIntensity
 from .profile import MachineProfile
@@ -32,6 +34,7 @@ class LoadedJob:
     id: str
     compiled: CompiledJob
     summary: dict[str, Any]
+    job: dict[str, Any] = field(default_factory=dict)  # the greenhill-job, for the bed preview
 
 
 @dataclass
@@ -79,6 +82,7 @@ class Agent:
         self._last_progress_report = 0.0
         self._last_reconnect = float("-inf")
         self._head_target: tuple[float, float] | None = None  # last jog/move sent, while moving
+        self._requeue_pending = False  # a stopped job went back: refresh the queue soon
 
     # ------------------------------------------------------------------ background
 
@@ -98,7 +102,8 @@ class Agent:
             try:
                 self.tick()
                 now = self._clock()
-                if now - last_poll >= self.profile.job_source.poll_seconds:
+                if self._requeue_pending or now - last_poll >= self.profile.job_source.poll_seconds:
+                    self._requeue_pending = False
                     self.refresh_queue()
                     self._quietly(self.source.heartbeat, self.snapshot())
                     last_poll = now
@@ -146,9 +151,12 @@ class Agent:
         if now - self._last_progress_report >= 1.0:
             self._last_progress_report = now
             flags = self._remote_flags(loaded.id)
-            if flags.stop_requested or flags.canceled:
+            if flags.canceled:  # deleted or canceled from the web while cutting
                 self.machine.stop()
-                self._finish_failed("Stopped from the web app")
+                self._finish_failed("Canceled from the web app")
+                return
+            if flags.stop_requested:
+                self._finish_stopped("Stopped from the web app", st.progress)
                 return
             self._quietly(self.source.report_progress, loaded.id, self.state.run_state, st.progress)
 
@@ -162,6 +170,24 @@ class Agent:
 
     def _remote_flags(self, job_id: str) -> RemoteFlags:
         return self._quietly(self.source.remote_flags, job_id) or RemoteFlags()
+
+    def _finish_stopped(self, reason: str, progress: float) -> None:
+        """Stop the machine and put the job back in the queue: a Stop means "not now", not
+        "this job is broken" (limit and firmware errors still fail it)."""
+        self.machine.stop()
+        loaded = self.state.loaded
+        # progress counts bytes sent to the firmware, which runs ahead of the head; only quote
+        # it when part of the job was never sent
+        pct = round(max(0.0, min(progress, 1.0)) * 100)
+        where = f" at {pct}%" if 0 < pct < 100 else ""
+        if loaded is not None:
+            self._quietly(self.source.requeue_stopped, loaded.id,
+                          f"{reason}{where}. Check the material before running it again.")
+            msg = f'Stopped "{loaded.compiled.name}"{where}. It\'s back in the queue.'
+        else:
+            msg = reason
+        self.state = AgentState(message=msg, failed_loads=self.state.failed_loads)
+        self._requeue_pending = True
 
     def _finish_failed(self, reason: str) -> None:
         loaded = self.state.loaded
@@ -182,6 +208,8 @@ class Agent:
             self._queue_cache = [
                 {"id": q.id, "name": q.name, "submitted_by": q.submitted_by,
                  "submitted_at": q.submitted_at.isoformat() if q.submitted_at else None,
+                 "est_seconds": q.est_seconds, "est_time": format_duration(q.est_seconds)
+                 if q.est_seconds else None, "material": q.material, "note": q.note,
                  "error": self.state.failed_loads.get(q.id)}
                 for q in queued
             ]
@@ -229,7 +257,8 @@ class Agent:
             # who sent it, so the person at the laser knows whose material to put in
             summary["submitted_by"] = next(
                 (q["submitted_by"] for q in self._queue_cache if q["id"] == job_id), None)
-            self.state.loaded = LoadedJob(job_id, compiled, summary)
+            self.state.loaded = LoadedJob(job_id, compiled, summary, job)
+            self._queue_cache = [q for q in self._queue_cache if q["id"] != job_id]
             self.state.message, self.state.message_is_error = f'Loaded "{compiled.name}"', False
             self.source.report_progress(job_id, "loaded", 0.0)
 
@@ -240,6 +269,47 @@ class Agent:
             if self.state.loaded is not None:
                 self.source.release(self.state.loaded.id)
                 self.state.loaded = None
+
+    def delete(self, job_id: str) -> None:
+        """Delete a waiting or finished job from the kiosk. A loaded job is unloaded first;
+        a running one must be stopped first."""
+        with self.lock:
+            loaded = self.state.loaded
+            if loaded is not None and loaded.id == job_id:
+                if self.state.run_state != "idle":
+                    raise AgentError("Stop the job before deleting it")
+                self.unload()
+            try:
+                self.source.delete(job_id)
+            except JobSourceError as e:
+                raise AgentError(str(e)) from e
+            self.state.failed_loads.pop(job_id, None)
+            self._queue_cache = [q for q in self._queue_cache if q["id"] != job_id]
+            self.state.message, self.state.message_is_error = "Job deleted", False
+
+    def archive(self, since: datetime | None = None, until: datetime | None = None) -> list[dict[str, Any]]:
+        try:
+            jobs = self.source.list_archive(since, until)
+        except JobSourceError as e:
+            raise AgentError(f"Could not load finished jobs: {e}") from e
+        return [{"id": j.id, "name": j.name, "status": j.status, "submitted_by": j.submitted_by,
+                 "finished_at": j.finished_at.isoformat() if j.finished_at else None,
+                 "error": j.error, "material": j.material} for j in jobs]
+
+    def thumbnail(self, job_id: str) -> tuple[bytes, str] | None:
+        with self.lock:
+            loaded = self.state.loaded
+        if loaded is not None and loaded.id == job_id:
+            # claimed jobs leave the folder queue, so draw it from what we hold
+            return thumbnail_svg(loaded.job).encode(), "image/svg+xml"
+        return self.source.thumbnail(job_id)
+
+    def loaded_bed_svg(self) -> str | None:
+        with self.lock:
+            loaded = self.state.loaded
+        if loaded is None:
+            return None
+        return bed_svg(loaded.job, self.profile.bed_width, self.profile.bed_height)
 
     # ------------------------------------------------------------------ operator actions
 
@@ -341,11 +411,24 @@ class Agent:
             self.state.run_state = "running"
 
     def stop(self) -> None:
-        """Stop is always allowed (also remotely, once a remote source supports it)."""
+        """Stop is always allowed. A stopped job goes back to the queue."""
         with self.lock:
-            self.machine.stop()
             if self.state.run_state in ("running", "paused"):
-                self._finish_failed("Stopped by operator")
+                self._finish_stopped("Stopped at the laser", self.machine.status().progress)
+            else:
+                self.machine.stop()
+
+    def requeue(self, job_id: str, load: bool = False) -> None:
+        """Put an archived job back at the end of the queue (and optionally load it)."""
+        try:
+            new_id = self.source.requeue(job_id)
+        except JobSourceError as e:
+            raise AgentError(str(e)) from e
+        self.refresh_queue()
+        with self.lock:
+            self.state.message, self.state.message_is_error = "Job is back in the queue", False
+        if load:
+            self.load(new_id)
 
     def home(self) -> None:
         with self.lock:

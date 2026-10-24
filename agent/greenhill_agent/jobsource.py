@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import re
 import shutil
 import time
 from abc import ABC, abstractmethod
@@ -20,6 +22,8 @@ from urllib.parse import quote
 
 import httpx
 
+from .preview import thumbnail_svg
+
 log = logging.getLogger(__name__)
 
 
@@ -29,6 +33,24 @@ class QueuedJob:
     name: str
     submitted_at: datetime | None = None
     submitted_by: str | None = None
+    est_seconds: int | None = None
+    material: str | None = None
+    note: str | None = None  # e.g. why its last run was stopped
+
+
+@dataclass(frozen=True)
+class ArchivedJob:
+    """A finished job: status is "done", "failed" or "canceled"."""
+    id: str
+    name: str
+    status: str
+    finished_at: datetime | None = None
+    submitted_by: str | None = None
+    error: str | None = None
+    material: str | None = None
+
+
+ARCHIVE_LIMIT = 300
 
 
 class JobSourceError(Exception):
@@ -81,6 +103,33 @@ class JobSource(ABC):
     def heartbeat(self, snapshot: dict[str, Any]) -> None:
         """Publish machine status so the web app can show it. Optional."""
 
+    def requeue_stopped(self, job_id: str, note: str) -> None:
+        """A running job was stopped: put it back in the queue (keeping its place) with a note."""
+        self.release(job_id)
+
+    def requeue(self, job_id: str) -> str:
+        """Move an archived job back to the end of the queue; returns its queued id."""
+        raise JobSourceError("This job source can't re-queue jobs")
+
+    def list_archive(self, since: datetime | None = None,
+                     until: datetime | None = None) -> list[ArchivedJob]:
+        """Finished jobs, newest first, optionally within [since, until)."""
+        return []
+
+    def delete(self, job_id: str) -> None:
+        """Remove a waiting or finished job (never a running one) and its files."""
+        raise JobSourceError("This job source can't delete jobs")
+
+    def thumbnail(self, job_id: str) -> tuple[bytes, str] | None:
+        """(image bytes, media type) for a queued or archived job, if one can be made."""
+        return None
+
+
+def _in_range(t: datetime | None, since: datetime | None, until: datetime | None) -> bool:
+    if t is None:
+        return since is None and until is None
+    return (since is None or t >= since) and (until is None or t < until)
+
 
 class LocalFolderJobSource(JobSource):
     """Reads `*.json` greenhill-jobs from a folder (USB stick, shared drive).
@@ -94,12 +143,24 @@ class LocalFolderJobSource(JobSource):
         self.folder = Path(folder)
         self._claimed: set[str] = set()
         self.progress: dict[str, tuple[str, float, str]] = {}  # last report, for the kiosk
+        self.notes: dict[str, str] = {}  # job id -> note shown in the queue (in memory only)
+
+    ARCHIVE_DIRS = {"done": "done", "failed": "failed"}
 
     def _path(self, job_id: str) -> Path:
         # ids are bare file names; refuse anything that could escape the folder
         if Path(job_id).name != job_id or not job_id.endswith(".json"):
             raise JobSourceError(f"invalid job id {job_id!r}")
         return self.folder / job_id
+
+    def _any_path(self, job_id: str) -> Path:
+        """Queued ids are file names; archived ones are "done/<file>" or "failed/<file>"."""
+        sub, sep, name = job_id.partition("/")
+        if not sep:
+            return self._path(job_id)
+        if sub not in self.ARCHIVE_DIRS or Path(name).name != name or not name.endswith(".json"):
+            raise JobSourceError(f"invalid job id {job_id!r}")
+        return self.folder / sub / name
 
     def list_queued(self) -> list[QueuedJob]:
         if not self.folder.is_dir():
@@ -116,7 +177,7 @@ class LocalFolderJobSource(JobSource):
             except (OSError, ValueError):
                 pass  # still listed; claim() reports the problem
             mtime = datetime.fromtimestamp(f.stat().st_mtime, tz=timezone.utc)
-            out.append(QueuedJob(id=f.name, name=name, submitted_at=mtime))
+            out.append(QueuedJob(id=f.name, name=name, submitted_at=mtime, note=self.notes.get(f.name)))
         return out
 
     def claim(self, job_id: str) -> dict[str, Any]:
@@ -135,6 +196,7 @@ class LocalFolderJobSource(JobSource):
     def release(self, job_id: str) -> None:
         self._claimed.discard(job_id)
         self.progress.pop(job_id, None)
+        self.notes.pop(job_id, None)
 
     def report_progress(self, job_id: str, state: str, progress: float, message: str = "") -> None:
         self.progress[job_id] = (state, progress, message)
@@ -163,6 +225,72 @@ class LocalFolderJobSource(JobSource):
         if dest is not None:
             dest.with_suffix(".error.txt").write_text(reason + "\n", encoding="utf-8")
 
+    @staticmethod
+    def _name_of(f: Path) -> str:
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("name"), str):
+                return data["name"]
+        except (OSError, ValueError):
+            pass
+        return f.stem
+
+    def list_archive(self, since: datetime | None = None,
+                     until: datetime | None = None) -> list[ArchivedJob]:
+        out = []
+        for sub, status in (("done", "done"), ("failed", "failed")):
+            d = self.folder / sub
+            if not d.is_dir():
+                continue
+            for f in d.glob("*.json"):
+                t = datetime.fromtimestamp(f.stat().st_mtime, tz=timezone.utc)
+                if not _in_range(t, since, until):
+                    continue
+                err = f.with_suffix(".error.txt")
+                out.append(ArchivedJob(
+                    id=f"{sub}/{f.name}", name=self._name_of(f), status=status, finished_at=t,
+                    error=err.read_text(encoding="utf-8").strip() if err.exists() else None))
+        out.sort(key=lambda j: j.finished_at or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
+        return out[:ARCHIVE_LIMIT]
+
+    def delete(self, job_id: str) -> None:
+        path = self._any_path(job_id)
+        if job_id in self._claimed:
+            raise JobSourceError("Unload the job before deleting it")
+        try:
+            path.unlink()
+        except FileNotFoundError as e:
+            raise JobSourceError("That job is already gone") from e
+        path.with_suffix(".error.txt").unlink(missing_ok=True)
+
+    def requeue_stopped(self, job_id: str, note: str) -> None:
+        self.release(job_id)  # the file never left the folder, so it keeps its place
+        self.notes[job_id] = note
+
+    def requeue(self, job_id: str) -> str:
+        if "/" not in job_id:
+            raise JobSourceError("That job is already in the queue")
+        src = self._any_path(job_id)
+        if not src.exists():
+            raise JobSourceError("That job is already gone")
+        stem = re.sub(r"\.\d{8}-\d{6}$", "", src.stem)  # drop the archive timestamp
+        dest = self.folder / f"{stem}.json"
+        n = 2
+        while dest.exists():
+            dest = self.folder / f"{stem}-{n}.json"
+            n += 1
+        shutil.move(str(src), dest)
+        src.with_suffix(".error.txt").unlink(missing_ok=True)
+        os.utime(dest)  # the queue is ordered by file time: this puts it at the end
+        return dest.name
+
+    def thumbnail(self, job_id: str) -> tuple[bytes, str] | None:
+        try:
+            data = json.loads(self._any_path(job_id).read_text(encoding="utf-8"))
+        except (OSError, ValueError, JobSourceError):
+            return None
+        return (thumbnail_svg(data).encode(), "image/svg+xml") if isinstance(data, dict) else None
+
 
 class SupabaseJobSource(JobSource):
     """The web app's queue: `public.jobs` rows plus job files in the `jobs` bucket.
@@ -189,6 +317,7 @@ class SupabaseJobSource(JobSource):
         self._refresh = ""
         self._expires_at = 0.0
         self._started: set[str] = set()
+        self._thumbs: dict[str, tuple[bytes, str]] = {}
 
     # ------------------------------------------------------------------ auth + http
 
@@ -245,7 +374,8 @@ class SupabaseJobSource(JobSource):
 
     def list_queued(self) -> list[QueuedJob]:
         r = self._request("GET", "/rest/v1/jobs", params={
-            "select": "id,name,queued_at,owner:profiles(email,full_name)",
+            "select": "id,name,queued_at,est_seconds,error,owner:profiles(email,full_name),"
+                      "material:materials(name)",
             "machine_id": f"eq.{self.machine_id}", "status": "eq.queued",
             "order": "queued_at.asc"})
         out = []
@@ -254,7 +384,10 @@ class SupabaseJobSource(JobSource):
             out.append(QueuedJob(
                 id=row["id"], name=row["name"],
                 submitted_at=datetime.fromisoformat(row["queued_at"]) if row.get("queued_at") else None,
-                submitted_by=owner.get("full_name") or owner.get("email")))
+                submitted_by=owner.get("full_name") or owner.get("email"),
+                est_seconds=row.get("est_seconds"),
+                material=(row.get("material") or {}).get("name"),
+                note=row.get("error")))
         return out
 
     def claim(self, job_id: str) -> dict[str, Any]:
@@ -299,6 +432,90 @@ class SupabaseJobSource(JobSource):
             return RemoteFlags(canceled=True)  # deleted by a teacher
         return RemoteFlags(canceled=rows[0]["status"] == "canceled",
                            stop_requested=bool(rows[0]["stop_requested"]))
+
+    def requeue_stopped(self, job_id: str, note: str) -> None:
+        self._started.discard(job_id)
+        # queued_at is untouched, so it goes back to the front; stop_requested must be cleared
+        # or the next run would be stopped straight away
+        self._update_job(job_id, {"status": "queued", "progress": 0, "stop_requested": False,
+                                  "started_at": None, "error": note},
+                         only_status=("loaded", "running", "paused"))
+
+    def requeue(self, job_id: str) -> str:
+        rows = self._update_job(job_id, {
+            "status": "queued", "progress": 0, "stop_requested": False, "error": None,
+            "started_at": None, "finished_at": None, "queued_at": self._now()},
+            only_status=("done", "failed", "canceled"))
+        if not rows:
+            raise JobSourceError("That job is no longer in the archive")
+        self._thumbs.pop(job_id, None)
+        return job_id
+
+    def list_archive(self, since: datetime | None = None,
+                     until: datetime | None = None) -> list[ArchivedJob]:
+        params: list[tuple[str, str]] = [
+            ("select", "id,name,status,finished_at,error,owner:profiles(email,full_name),"
+                       "material:materials(name)"),
+            ("machine_id", f"eq.{self.machine_id}"), ("status", "in.(done,failed,canceled)"),
+            ("order", "finished_at.desc.nullslast"), ("limit", str(ARCHIVE_LIMIT))]
+        if since:
+            params.append(("finished_at", f"gte.{since.isoformat()}"))
+        if until:
+            params.append(("finished_at", f"lt.{until.isoformat()}"))
+        r = self._request("GET", "/rest/v1/jobs", params=params)
+        out = []
+        for row in r.json():
+            owner = row.get("owner") or {}
+            out.append(ArchivedJob(
+                id=row["id"], name=row["name"], status=row["status"],
+                finished_at=datetime.fromisoformat(row["finished_at"]) if row.get("finished_at") else None,
+                submitted_by=owner.get("full_name") or owner.get("email"), error=row.get("error"),
+                material=(row.get("material") or {}).get("name")))
+        return out
+
+    def _row(self, job_id: str, select: str) -> dict[str, Any] | None:
+        rows = self._request("GET", "/rest/v1/jobs", params={"select": select, "id": f"eq.{job_id}"}).json()
+        return rows[0] if rows else None
+
+    def delete(self, job_id: str) -> None:
+        row = self._row(job_id, "job_path,thumbnail_path,status")
+        if row is None:
+            raise JobSourceError("That job is already gone")
+        self._started.discard(job_id)
+        self._thumbs.pop(job_id, None)
+        r = self._request("DELETE", "/rest/v1/jobs",
+                          params={"id": f"eq.{job_id}", "status": "not.in.(running,paused)"},
+                          headers={"Prefer": "return=representation"})
+        if not r.json():
+            raise JobSourceError("A running job can't be deleted; stop it first")
+        # Files are best effort: an orphan file is harmless, a half-deleted queue is not.
+        for bucket, key in (("jobs", row.get("job_path")), ("job-thumbs", row.get("thumbnail_path"))):
+            if key:
+                try:
+                    self._request("DELETE", f"/storage/v1/object/{bucket}/{quote(key)}")
+                except JobSourceError as e:
+                    log.warning("could not delete %s/%s: %s", bucket, key, e)
+
+    def thumbnail(self, job_id: str) -> tuple[bytes, str] | None:
+        if job_id in self._thumbs:
+            return self._thumbs[job_id]
+        try:
+            row = self._row(job_id, "job_path,thumbnail_path")
+            if row is None:
+                return None
+            if row.get("thumbnail_path"):
+                r = self._request("GET", f"/storage/v1/object/job-thumbs/{quote(row['thumbnail_path'])}")
+                thumb = (r.content, r.headers.get("content-type", "image/png"))
+            else:  # queued before the web app saved thumbnails: draw it from the job file
+                r = self._request("GET", f"/storage/v1/object/jobs/{quote(row['job_path'])}")
+                thumb = (thumbnail_svg(r.json()).encode(), "image/svg+xml")
+        except (JobSourceError, ValueError) as e:
+            log.info("no thumbnail for %s: %s", job_id, e)
+            return None
+        if len(self._thumbs) > 200:
+            self._thumbs.clear()
+        self._thumbs[job_id] = thumb
+        return thumb
 
     def heartbeat(self, snapshot: dict[str, Any]) -> None:
         m = snapshot.get("machine", {})

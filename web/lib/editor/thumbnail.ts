@@ -1,4 +1,4 @@
-/** Browser-only: a small PNG preview of a scene for the "My designs" list. */
+/** Browser-only: PNG previews of a scene ("My designs" list, queue tiles). */
 import { compose, scale, translate } from "../geometry";
 import { leaves, objectsBounds, type Scene } from "../scene";
 
@@ -14,7 +14,8 @@ function loadImage(src: string): Promise<HTMLImageElement | null> {
   });
 }
 
-export async function renderThumbnail(scene: Scene): Promise<Blob | null> {
+export async function renderThumbnail(scene: Scene, size: { width: number; height: number } = { width: W, height: H }): Promise<Blob | null> {
+  const { width: W, height: H } = size;
   if (!scene.objects.length || typeof document === "undefined") return null;
   const canvas = document.createElement("canvas");
   canvas.width = W;

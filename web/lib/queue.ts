@@ -6,6 +6,8 @@ import type { GreenhillJob } from "./job/types";
 import { materialUuid } from "./materials";
 import {
   ACTIVE_STATUSES,
+  ARCHIVE_STATUSES,
+  archiveWindow,
   buildJobRow,
   findDuplicate,
   nextVersionName,
@@ -13,6 +15,8 @@ import {
   friendlyQueueError,
   jobFilePath,
   jobFromRow,
+  jobThumbPath,
+  type ArchiveRange,
   type JobAction,
   type JobRow,
   type MachineRow,
@@ -46,7 +50,8 @@ export interface DuplicateJob {
 }
 
 const JOB_COLUMNS =
-  "id, name, owner_id, est_seconds, status, progress, stop_requested, error, queued_at, started_at, finished_at, owner:profiles(full_name, email), material:materials(name)";
+  "id, name, owner_id, est_seconds, status, progress, stop_requested, error, queued_at, started_at, finished_at, thumbnail_path, job_path, owner:profiles(full_name, email), material:materials(name)";
+const THUMBS = "job-thumbs";
 export const MACHINE_ID = "lasersaur";
 
 /** The student's own job with this name that is still in the queue, if any. */
@@ -62,7 +67,7 @@ export async function findMyQueuedCopy(name: string): Promise<DuplicateJob | nul
  * Upload the job file first, then insert the row (the agent never sees a row without a file).
  * With `replaceJobId` the new job takes that waiting job's place in line and the old one is canceled.
  */
-export async function submitJob(job: GreenhillJob, meta: DesignMeta, opts: { replaceJobId?: string } = {}): Promise<QueuedJob> {
+export async function submitJob(job: GreenhillJob, meta: DesignMeta, opts: { replaceJobId?: string; thumbnail?: Blob | null } = {}): Promise<QueuedJob> {
   const sb = getSupabase();
   const uid = await requireUserId();
   const id = newId();
@@ -79,10 +84,14 @@ export async function submitJob(job: GreenhillJob, meta: DesignMeta, opts: { rep
     designExists(meta.designId).then((ok) => (ok ? meta.designId : null)).catch(() => null),
     materialUuid(meta.materialId).catch(() => null),
   ]);
-  const row = buildJobRow({ id, uid, name: meta.designName || job.name, designId, materialId, estSeconds: meta.estimatedSeconds ?? null });
+  // A missing thumbnail is fine: the queue shows a placeholder and the kiosk draws its own.
+  const hasThumbnail = !!opts.thumbnail &&
+    !(await sb.storage.from(THUMBS).upload(jobThumbPath(uid, id), opts.thumbnail, { contentType: "image/png", upsert: false })).error;
+  const row = buildJobRow({ id, uid, name: meta.designName || job.name, designId, materialId, estSeconds: meta.estimatedSeconds ?? null, hasThumbnail });
   const { error } = await sb.from("jobs").insert(row);
   if (error) {
     await sb.storage.from("jobs").remove([path]); // don't leave an orphan file behind
+    if (hasThumbnail) await sb.storage.from(THUMBS).remove([jobThumbPath(uid, id)]);
     throw new Error(friendlyQueueError(error.message, "The job couldn't be queued."));
   }
   if (opts.replaceJobId) {
@@ -116,6 +125,53 @@ export async function listMyRecentJobs(limit = 10): Promise<QueueJob[]> {
     .limit(limit);
   if (error) throw new Error(friendlyQueueError(error.message, "Your jobs couldn't be loaded."));
   return (data as unknown as JobRow[]).map(jobFromRow);
+}
+
+/** Finished jobs (done, failed, canceled) on this laser, newest first. */
+export async function listArchive(range: ArchiveRange): Promise<QueueJob[]> {
+  const { since, until } = archiveWindow(range);
+  let q = getSupabase()
+    .from("jobs")
+    .select(JOB_COLUMNS)
+    .eq("machine_id", MACHINE_ID)
+    .in("status", ARCHIVE_STATUSES)
+    .gte("finished_at", since.toISOString());
+  if (until) q = q.lt("finished_at", until.toISOString());
+  const { data, error } = await q.order("finished_at", { ascending: false }).limit(300);
+  if (error) throw new Error(friendlyQueueError(error.message, "Finished jobs couldn't be loaded."));
+  return (data as unknown as JobRow[]).map(jobFromRow);
+}
+
+/** Delete a job (not one that is cutting) and its files. RLS decides who may. */
+export async function deleteJob(job: QueueJob): Promise<void> {
+  const sb = getSupabase();
+  const { data, error } = await sb.from("jobs").delete().eq("id", job.id).not("status", "in", "(running,paused)").select("job_path, thumbnail_path");
+  if (error) throw new Error(friendlyQueueError(error.message, "The job couldn't be deleted."));
+  const row = (data as { job_path: string; thumbnail_path: string | null }[] | null)?.[0];
+  if (!row) throw new Error("That job couldn't be deleted. It may be cutting right now, or it isn't yours.");
+  // Best effort: an orphan file is harmless.
+  await Promise.all([
+    sb.storage.from("jobs").remove([row.job_path]),
+    row.thumbnail_path ? sb.storage.from(THUMBS).remove([row.thumbnail_path]) : null,
+  ]).catch(() => undefined);
+}
+
+const thumbCache = new Map<string, { url: string; expires: number }>();
+
+/** Signed URLs for job thumbnails (cached for most of their hour). */
+export async function thumbnailUrls(paths: string[]): Promise<Record<string, string>> {
+  const now = Date.now();
+  const missing = [...new Set(paths)].filter((p) => (thumbCache.get(p)?.expires ?? 0) < now);
+  if (missing.length) {
+    const { data } = await getSupabase().storage.from(THUMBS).createSignedUrls(missing, 3600);
+    for (const d of data ?? []) if (d.signedUrl && d.path) thumbCache.set(d.path, { url: d.signedUrl, expires: now + 50 * 60_000 });
+  }
+  const out: Record<string, string> = {};
+  for (const p of paths) {
+    const hit = thumbCache.get(p);
+    if (hit) out[p] = hit.url;
+  }
+  return out;
 }
 
 export async function getMachine(): Promise<MachineView> {

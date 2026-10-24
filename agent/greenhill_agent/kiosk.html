@@ -6,14 +6,14 @@
 <title>Laser Kiosk</title>
 <style>
   :root {
-    --bg: #111418; --panel: #1c2128; --text: #e8ecf1; --muted: #9aa5b1;
+    --bg: #111418; --panel: #1c2128; --tile: #252c35; --text: #e8ecf1; --muted: #9aa5b1;
     --go: #1f9d55; --go-hi: #26c06a; --stop: #c62828; --stop-hi: #e53935;
     --warn: #e0a800; --line: #2c333c;
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text);
          font: 18px/1.4 system-ui, "Segoe UI", sans-serif; }
-  main { max-width: 1100px; margin: 0 auto; padding: 16px; display: grid; gap: 16px; }
+  main { max-width: 1200px; margin: 0 auto; padding: 16px; display: grid; gap: 16px; }
   .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px 20px; }
   h1 { font-size: 22px; margin: 0; }
   h2 { font-size: 16px; margin: 0 0 8px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
@@ -24,20 +24,71 @@
   .pill.warn { background: #4d3d00; color: #ffe08a; }
   .pill.bad { background: #5a1414; color: #ffb3b3; }
   .muted { color: var(--muted); }
-  .buttons { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 16px; }
   button { font: inherit; border: 0; border-radius: 14px; color: #fff; cursor: pointer; }
   button:disabled { opacity: .35; cursor: not-allowed; }
-  .big { font-size: 40px; font-weight: 800; padding: 36px 12px; }
-  #start { background: var(--go); } #start:not(:disabled):hover { background: var(--go-hi); }
-  #pause { background: #44505e; }
-  #stop { background: var(--stop); } #stop:hover { background: var(--stop-hi); }
   .small { background: #33404d; padding: 8px 14px; font-size: 16px; }
   .blockers { color: var(--warn); margin: 8px 0 0; padding-left: 20px; }
+  .msg { min-height: 1.4em; }
   .msg.err { color: #ff9b9b; white-space: pre-wrap; }
   progress { width: 100%; height: 22px; }
   table { width: 100%; border-collapse: collapse; }
-  td, th { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line); vertical-align: top; font-size: 16px; }
   .row { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+
+  /* tabs */
+  .tabs { display: flex; gap: 8px; }
+  .tabs button { background: transparent; color: var(--muted); padding: 10px 18px; font-weight: 700; border: 2px solid var(--line); }
+  .tabs button[aria-selected="true"] { color: var(--text); background: #26303a; border-color: #9cd1ff; }
+  [hidden] { display: none !important; }
+
+  /* drop box + controls */
+  .control { display: grid; grid-template-columns: minmax(0, 2.2fr) 1.2fr 1fr 1fr; gap: 16px; align-items: stretch; }
+  #drop { border: 4px dashed var(--go); border-radius: 16px; padding: 16px; min-height: 190px; transition: background .15s, border-color .15s; }
+  #drop.over { background: rgba(31,157,85,.18); border-color: var(--go-hi); border-style: solid; }
+  #drop.full { border-style: solid; }
+  #drop .empty { height: 100%; display: grid; place-items: center; text-align: center; color: #8ff0b5; font-size: 20px; }
+  .big { font-size: 34px; font-weight: 800; padding: 12px; min-height: 190px; }
+  #start { background: #2a3a30; color: #7f9a88; }
+  #start:not(:disabled) { background: var(--go); color: #fff; box-shadow: 0 0 0 4px rgba(38,192,106,.35), 0 0 28px rgba(38,192,106,.55); animation: glow 1.6s ease-in-out infinite; }
+  #start:not(:disabled):hover { background: var(--go-hi); }
+  @keyframes glow { 50% { box-shadow: 0 0 0 6px rgba(38,192,106,.5), 0 0 40px rgba(38,192,106,.8); } }
+  #pause { background: #44505e; }
+  #stop, .stopbtn { background: var(--stop); } #stop:hover, .stopbtn:hover { background: var(--stop-hi); }
+
+  /* tiles */
+  .tiles { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+  .wrap { position: relative; border-radius: 12px; overflow: hidden; }
+  .wrap .del { position: absolute; right: 0; top: 0; bottom: 0; width: 110px; background: var(--stop); border-radius: 0; font-weight: 800; }
+  .tile { position: relative; display: flex; gap: 14px; align-items: center; padding: 10px 14px; background: var(--tile);
+          border-radius: 12px; touch-action: pan-y; user-select: none; transition: transform .18s ease; }
+  .tile.dragging { transition: none; }
+  .tile .num { width: 34px; height: 34px; flex: none; display: grid; place-items: center; border-radius: 999px; background: #33404d; font-weight: 800; }
+  .tile .info { min-width: 0; flex: 1; }
+  .tile .name { font-weight: 700; font-size: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tile .meta { color: var(--muted); font-size: 15px; }
+  .thumb { width: 96px; height: 64px; flex: none; border-radius: 8px; background: #fff center/contain no-repeat; border: 1px solid var(--line); cursor: zoom-in; }
+  .thumb.none { background: #2c333c; }
+  .grip { color: var(--muted); font-size: 22px; cursor: grab; padding: 0 4px; }
+  .ghost { position: fixed; z-index: 50; pointer-events: none; opacity: .92; box-shadow: 0 16px 40px rgba(0,0,0,.6); transform: rotate(-1.5deg); }
+  .state { font-size: 13px; font-weight: 800; padding: 3px 10px; border-radius: 999px; }
+  .state.done { background: #18432c; color: #8ff0b5; } .state.failed { background: #5a1414; color: #ffb3b3; }
+  .state.canceled { background: #33404d; color: #c8d0d8; }
+  .hint { font-size: 14px; color: var(--muted); margin: 6px 0 0; }
+  .note { color: #ffe08a; font-size: 15px; }
+  #queue-panel { transition: background .15s, box-shadow .15s; }
+  #queue-panel.over { background: rgba(31,157,85,.14); box-shadow: inset 0 0 0 4px var(--go-hi); }
+
+  /* archive filters */
+  .filters { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .filters button { background: #26303a; padding: 6px 12px; font-size: 15px; border: 2px solid transparent; }
+  .filters button[aria-pressed="true"] { border-color: #9cd1ff; background: #173a5c; }
+  .filters input { font: inherit; font-size: 15px; background: #26303a; color: var(--text); border: 2px solid var(--line); border-radius: 10px; padding: 4px 8px; color-scheme: dark; }
+
+  /* hover preview */
+  #pop { position: fixed; z-index: 60; pointer-events: none; background: #fff; border-radius: 12px; padding: 8px; box-shadow: 0 20px 50px rgba(0,0,0,.7); }
+  #pop img { display: block; width: min(520px, 80vw); height: auto; max-height: 420px; object-fit: contain; }
+
+  /* move tab */
   .move { display: grid; grid-template-columns: 1fr auto; gap: 20px; align-items: start; }
   #bedmap { width: 100%; height: auto; display: block; cursor: crosshair; border-radius: 8px; touch-action: manipulation; }
   #bedmap.off { cursor: not-allowed; opacity: .5; }
@@ -47,7 +98,11 @@
   .steps { display: flex; gap: 6px; margin-top: 12px; }
   .steps button { background: #26303a; padding: 6px 10px; font-size: 15px; border: 2px solid transparent; }
   .steps button[aria-pressed="true"] { border-color: #9cd1ff; background: #173a5c; }
-  @media (max-width: 700px) { .buttons, .move { grid-template-columns: 1fr; } .big { font-size: 30px; padding: 24px; } }
+  .side { display: grid; gap: 12px; }
+  .stopbtn { font-size: 26px; font-weight: 800; padding: 18px; }
+
+  @media (max-width: 900px) { .control { grid-template-columns: 1fr 1fr 1fr; } #drop { grid-column: 1 / -1; } .big { min-height: 110px; font-size: 28px; } }
+  @media (max-width: 700px) { .move { grid-template-columns: 1fr; } }
 </style>
 </head>
 <body>
@@ -56,38 +111,70 @@
     <h1>Greenhill Laser</h1>
     <span id="machine" class="pill">Connecting...</span>
     <span id="details" class="muted"></span>
+    <nav class="tabs" role="tablist">
+      <button role="tab" id="tab-jobs" aria-selected="true" aria-controls="jobs">Jobs</button>
+      <button role="tab" id="tab-move" aria-selected="false" aria-controls="move">Move head</button>
+    </nav>
     <button class="small" id="home" title="Run the homing cycle (also clears errors)">Home</button>
   </section>
 
-  <section class="panel">
-    <h2>Loaded job</h2>
-    <div id="job" class="muted">No job loaded.</div>
-    <div id="progress-wrap" hidden><progress id="progress" max="1" value="0"></progress></div>
-    <ul id="blockers" class="blockers"></ul>
-    <div id="msg" class="msg"></div>
-  </section>
+  <!-- ================================================================ Jobs tab -->
+  <div id="jobs" role="tabpanel" style="display:grid;gap:16px">
+    <section class="control">
+      <div id="drop" aria-label="Ready to cut: drag a job here"></div>
+      <button id="start" class="big" disabled>START</button>
+      <button id="pause" class="big" disabled>PAUSE</button>
+      <button id="stop" class="big">STOP</button>
+    </section>
+    <section class="panel" style="padding-top:10px;padding-bottom:10px">
+      <div id="progress-wrap" hidden><progress id="progress" max="1" value="0"></progress></div>
+      <ul id="blockers" class="blockers"></ul>
+      <div id="msg" class="msg"></div>
+    </section>
 
-  <section class="buttons">
-    <button id="start" class="big" disabled>START</button>
-    <button id="pause" class="big" disabled>PAUSE</button>
-    <button id="stop" class="big">STOP</button>
-  </section>
+    <section class="panel" id="queue-panel">
+      <div class="row"><h2>Queue</h2><button class="small" id="refresh">Refresh</button></div>
+      <ol id="queue" class="tiles"></ol>
+      <p class="hint">Drag a job into the green box to get it ready, then press START. Swipe a job left to delete it.</p>
+    </section>
 
-  <section class="panel">
-    <div class="row"><h2>Move head</h2><span class="muted" id="headpos"></span></div>
+    <section class="panel">
+      <div class="row">
+        <h2>Archive</h2>
+        <div class="filters" id="filters">
+          <button data-days="1" aria-pressed="true">Last day</button>
+          <button data-days="2">2 days</button>
+          <button data-days="7">Week</button>
+          <button data-days="31">Month</button>
+          <label class="muted" style="font-size:15px">Date <input type="date" id="archive-date"></label>
+        </div>
+      </div>
+      <ul id="archive" class="tiles" style="margin-top:10px"></ul>
+      <p class="hint">Drag a finished job up into the queue to run it again, or straight into the green box. Swipe left to delete.</p>
+    </section>
+  </div>
+
+  <!-- ================================================================ Move tab -->
+  <section id="move" role="tabpanel" class="panel" hidden>
+    <div class="row">
+      <h2>Move head</h2>
+      <span class="muted" id="headpos"></span>
+      <button class="small" id="togglecut" aria-pressed="true">Hide cut</button>
+    </div>
     <div class="move">
       <div>
         <svg id="bedmap" viewBox="-10 -10 1240 630" role="img" aria-label="Laser bed: click to move the head there">
-          <rect x="0" y="0" width="1220" height="610" fill="#0c0f12" stroke="#2c333c" stroke-width="3"/>
+          <rect id="bedrect" x="0" y="0" width="1220" height="610" fill="#0c0f12" stroke="#2c333c" stroke-width="3"/>
           <g id="grid" stroke="#1d242c" stroke-width="1"></g>
-          <rect id="jobbox" fill="rgba(31,157,85,.15)" stroke="#26c06a" stroke-width="3" stroke-dasharray="12 8" visibility="hidden"/>
+          <image id="cut" x="0" y="0" width="1220" height="610" visibility="hidden"/>
+          <rect id="jobbox" fill="none" stroke="#26c06a" stroke-width="3" stroke-dasharray="12 8" visibility="hidden"/>
           <g id="target" visibility="hidden"><circle r="10" fill="none" stroke="#e0a800" stroke-width="3" stroke-dasharray="6 4"/></g>
           <g id="head"><circle r="14" fill="none" stroke="#ff5252" stroke-width="4"/><path d="M-26 0H26M0 -26V26" stroke="#ff5252" stroke-width="3"/></g>
           <text id="hover" fill="#9aa5b1" font-size="28" x="1210" y="600" text-anchor="end"></text>
         </svg>
-        <div class="muted" style="font-size:15px;margin-top:6px">Click the bed to move the head there. The laser stays off. Green dashes = the loaded job.</div>
+        <div class="muted" style="font-size:15px;margin-top:6px">The loaded job is drawn where it will cut. Click the bed to move the head there; the laser stays off.</div>
       </div>
-      <div>
+      <div class="side">
         <div class="pad">
           <span></span><button data-jog="0,-1" title="Up (↑ key)">↑</button><span></span>
           <button data-jog="-1,0" title="Left (← key)">←</button>
@@ -95,23 +182,22 @@
           <button data-jog="1,0" title="Right (→ key)">→</button>
           <span></span><button data-jog="0,1" title="Down (↓ key)">↓</button><span></span>
         </div>
-        <div class="steps" id="steps">
+        <div class="steps">
           <button data-step="1">1 mm</button><button data-step="10" aria-pressed="true">10 mm</button><button data-step="50">50 mm</button>
         </div>
+        <button class="stopbtn" id="stop2">STOP</button>
       </div>
     </div>
   </section>
-
-  <section class="panel">
-    <div class="row"><h2>Queue</h2><button class="small" id="refresh">Refresh</button></div>
-    <table><tbody id="queue"><tr><td class="muted">Nothing queued.</td></tr></tbody></table>
-  </section>
   <p class="muted" id="keyhint"></p>
 </main>
+<div id="pop" hidden><img alt=""></div>
 <script>
 "use strict";
 let state = null;
 let lastStartKey = 0;
+let gesture = null;          // drag/swipe in progress: pauses list re-rendering
+let queueKey = "", dropKey = "", archiveKey = "";
 
 async function post(path) {
   try {
@@ -119,7 +205,8 @@ async function post(path) {
     const body = await r.json();
     if (body.state) render(body.state);
     if (!body.ok && body.error) showMsg(body.error, true);
-  } catch (e) { showMsg("Agent not responding: " + e, true); }
+    return body;
+  } catch (e) { showMsg("Agent not responding: " + e, true); return null; }
 }
 
 function showMsg(text, isErr) {
@@ -131,6 +218,8 @@ function showMsg(text, isErr) {
 function esc(s) {
   return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 }
+const thumbUrl = (id) => "/api/thumb/" + encodeURIComponent(id);
+const time = (iso) => iso ? new Date(iso).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "";
 
 function machinePill(s) {
   const m = s.machine;
@@ -145,6 +234,18 @@ function machinePill(s) {
   return ["Ready", "ok"];
 }
 
+// ---- tabs ------------------------------------------------------------------------
+function showTab(name) {
+  for (const t of ["jobs", "move"]) {
+    document.getElementById("tab-" + t).setAttribute("aria-selected", String(t === name));
+    document.getElementById(t).hidden = t !== name;
+  }
+}
+document.getElementById("tab-jobs").onclick = (e) => { e.currentTarget.blur(); showTab("jobs"); };
+document.getElementById("tab-move").onclick = (e) => { e.currentTarget.blur(); showTab("move"); };
+const onMoveTab = () => !document.getElementById("move").hidden;
+
+// ---- render ------------------------------------------------------------------------
 function render(s) {
   state = s;
   const [label, cls] = machinePill(s);
@@ -155,60 +256,244 @@ function render(s) {
     ? `x ${m.pos[0].toFixed(1)}  y ${m.pos[1].toFixed(1)}` + (m.firmware ? `  ·  firmware ${m.firmware}` : "")
     : "";
 
-  const job = document.getElementById("job");
-  if (s.job) {
-    const passes = s.job.passes.map(p =>
-      `<tr><td>${p.index}</td><td>${esc(p.type)}${p.label ? " · " + esc(p.label) : ""}</td>` +
-      `<td>${p.speed} mm/min</td><td>${p.power}%</td><td>${p.repeat > 1 ? "×" + p.repeat : ""}</td></tr>`).join("");
-    const b = s.job.laser_bounds;
-    job.className = "";
-    job.innerHTML = `<div class="row"><strong style="font-size:24px">${esc(s.job.name)}</strong>` +
-      (s.run_state === "idle" ? `<button class="small" id="unload">Unload</button>` : "") + `</div>` +
-      (s.job.submitted_by ? `<div style="font-size:18px">from ${esc(s.job.submitted_by)}</div>` : "") +
-      `<div class="muted">about ${esc(s.job.est_time)} · air assist ${s.job.air_assist ? "on" : "off"}` +
-      (b ? ` · area ${b[0].toFixed(0)},${b[1].toFixed(0)} to ${b[2].toFixed(0)},${b[3].toFixed(0)} mm` : "") + `</div>` +
-      `<table>${passes}</table>` +
-      s.job.warnings.map(w => `<div class="blockers">${esc(w)}</div>`).join("");
-    const un = document.getElementById("unload");
-    if (un) un.onclick = (e) => { e.currentTarget.blur(); post("/api/unload"); };
-  } else {
-    job.className = "muted"; job.textContent = "No job loaded.";
-  }
-
   const running = s.run_state !== "idle";
   document.getElementById("progress-wrap").hidden = !running;
   document.getElementById("progress").value = m.progress;
-
-  const blockers = running ? [] : s.start_blockers;
+  const blockers = running || !s.job ? [] : s.start_blockers;
   document.getElementById("blockers").innerHTML = blockers.map(b => `<li>${esc(b)}</li>`).join("");
-  document.getElementById("start").disabled = blockers.length > 0;
+  document.getElementById("start").disabled = running || s.start_blockers.length > 0;
   const pause = document.getElementById("pause");
   pause.disabled = !running;
   pause.textContent = s.run_state === "paused" ? "RESUME" : "PAUSE";
   document.getElementById("home").disabled = running || !m.connected;
   if (s.message) showMsg(s.message, s.message_is_error);
 
-  const q = document.getElementById("queue");
-  q.innerHTML = s.queue.length ? s.queue.map(j =>
-    `<tr><td><strong>${esc(j.name)}</strong>` +
-    `<div class="muted">${j.submitted_by ? esc(j.submitted_by) : "unknown sender"}` +
-    (j.submitted_at ? ` · ${esc(new Date(j.submitted_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }))}` : "") + `</div>` +
-    (j.error ? `<div class="msg err">${esc(j.error)}</div>` : "") + `</td>` +
-    `<td style="text-align:right"><button class="small" data-load="${esc(j.id)}" ${running ? "disabled" : ""}>Load</button></td></tr>`
-  ).join("") : `<tr><td class="muted">Nothing queued.</td></tr>`;
-  q.querySelectorAll("button[data-load]").forEach(btn => {
-    btn.onclick = (e) => { e.currentTarget.blur(); post("/api/load/" + encodeURIComponent(btn.dataset.load)); };
-  });
-
+  if (!gesture) { renderDrop(s); renderQueue(s); }
   renderMove(s);
-
   document.getElementById("keyhint").textContent =
     "Start key: " + s.start_keys.join(" or ") + " (this page must be focused).";
 }
 
-// ---- move head: jog pad + click on the bed map ---------------------------------
+function renderDrop(s) {
+  const key = JSON.stringify([s.job && s.job.id, s.run_state]);
+  if (key === dropKey) return;
+  dropKey = key;
+  const drop = document.getElementById("drop");
+  drop.classList.toggle("full", !!s.job);
+  if (!s.job) {
+    drop.innerHTML = `<div class="empty"><div><div style="font-size:44px">⬇</div>Drag a job here to get it ready to cut</div></div>`;
+    return;
+  }
+  const j = s.job, b = j.laser_bounds;
+  const passes = j.passes.map(p =>
+    `<tr><td>${p.index}</td><td>${esc(p.type)}${p.label ? " · " + esc(p.label) : ""}</td>` +
+    `<td>${p.speed} mm/min</td><td>${p.power}%</td><td>${p.repeat > 1 ? "×" + p.repeat : ""}</td></tr>`).join("");
+  drop.innerHTML =
+    `<div class="row" style="align-items:flex-start;flex-wrap:nowrap">` +
+      `<div class="thumb" data-thumb="${esc(j.id)}" style="width:132px;height:88px;background-image:url('${thumbUrl(j.id)}')"></div>` +
+      `<div style="flex:1;min-width:0"><div style="font-size:24px;font-weight:800">${esc(j.name)}</div>` +
+      (j.submitted_by ? `<div>from ${esc(j.submitted_by)}</div>` : "") +
+      `<div class="muted" style="font-size:15px">about ${esc(j.est_time)} · air assist ${j.air_assist ? "on" : "off"}` +
+      (b ? ` · area ${b[0].toFixed(0)},${b[1].toFixed(0)} to ${b[2].toFixed(0)},${b[3].toFixed(0)} mm` : "") + `</div></div>` +
+      (s.run_state === "idle" ? `<button class="small" id="unload" title="Put it back in the queue">✕ Unload</button>` : "") +
+    `</div><table style="margin-top:8px">${passes}</table>` +
+    j.warnings.map(w => `<div class="blockers">${esc(w)}</div>`).join("");
+  const un = document.getElementById("unload");
+  if (un) un.onclick = (e) => { e.currentTarget.blur(); post("/api/unload"); };
+}
+
+function tileHtml(j, opts) {
+  const meta = [j.submitted_by || "unknown sender", j.material, j.est_time && "about " + j.est_time,
+                time(opts.archive ? j.finished_at : j.submitted_at)].filter(Boolean).map(esc).join(" · ");
+  return `<li class="wrap" data-id="${esc(j.id)}">` +
+    `<button class="del" data-del="${esc(j.id)}" tabindex="-1">Delete</button>` +
+    `<div class="tile">` +
+      (opts.archive ? "" : `<span class="num">${opts.n}</span>`) +
+      `<div class="thumb" data-thumb="${esc(j.id)}" style="background-image:url('${thumbUrl(j.id)}')"></div>` +
+      `<div class="info"><div class="name">${esc(j.name)}</div><div class="meta">${meta}</div>` +
+      (j.error ? `<div class="msg err" style="font-size:15px">${esc(j.error)}</div>` : "") +
+      (j.note ? `<div class="note">⚠ ${esc(j.note)}</div>` : "") + `</div>` +
+      (opts.archive ? `<span class="state ${esc(j.status)}">${esc(j.status === "done" ? "Done" : j.status === "failed" ? "Failed" : "Canceled")}</span>` : "") +
+      `<span class="grip" title="${opts.archive ? "Drag into the queue to run again" : "Drag into the green box"}">⠿</span>` +
+    `</div></li>`;
+}
+
+function renderQueue(s) {
+  const key = JSON.stringify(s.queue);
+  if (key === queueKey) return;
+  queueKey = key;
+  const q = document.getElementById("queue");
+  q.innerHTML = s.queue.length ? s.queue.map((j, i) => tileHtml(j, { n: i + 1 })).join("")
+    : `<li class="muted">Nothing queued.</li>`;
+  wireTiles(q, "queue");
+}
+
+// ---- archive ---------------------------------------------------------------------------
+let archiveRange = { days: 1 };
+function rangeParams() {
+  if (archiveRange.date) {
+    const start = new Date(archiveRange.date + "T00:00:00");
+    const end = new Date(start); end.setDate(end.getDate() + 1);
+    return `since=${encodeURIComponent(start.toISOString())}&until=${encodeURIComponent(end.toISOString())}`;
+  }
+  return `since=${encodeURIComponent(new Date(Date.now() - archiveRange.days * 86400000).toISOString())}`;
+}
+async function loadArchive() {
+  if (gesture || document.getElementById("jobs").hidden) return;
+  try {
+    const r = await fetch("/api/archive?" + rangeParams(), { cache: "no-store" });
+    const body = await r.json();
+    const list = document.getElementById("archive");
+    if (!body.ok) { list.innerHTML = `<li class="msg err">${esc(body.error)}</li>`; archiveKey = ""; return; }
+    const key = JSON.stringify(body.jobs);
+    if (key === archiveKey) return;
+    archiveKey = key;
+    list.innerHTML = body.jobs.length ? body.jobs.map(j => tileHtml(j, { archive: true })).join("")
+      : `<li class="muted">No finished jobs in this period.</li>`;
+    wireTiles(list, "archive");
+  } catch (e) { /* agent offline: the status pill already says so */ }
+}
+document.querySelectorAll("[data-days]").forEach(btn => btn.addEventListener("click", (e) => {
+  e.currentTarget.blur();
+  archiveRange = { days: Number(btn.dataset.days) };
+  document.getElementById("archive-date").value = "";
+  document.querySelectorAll("[data-days]").forEach(b => b.setAttribute("aria-pressed", String(b === btn)));
+  archiveKey = ""; loadArchive();
+}));
+document.getElementById("archive-date").addEventListener("change", (e) => {
+  if (!e.target.value) return;
+  archiveRange = { date: e.target.value };
+  document.querySelectorAll("[data-days]").forEach(b => b.setAttribute("aria-pressed", "false"));
+  archiveKey = ""; loadArchive();
+});
+
+// ---- tiles: drag queue -> box, archive -> queue or box; swipe left to delete -------------------
+const SWIPE_OPEN = -110;
+let openTile = null;
+function closeOpen(except) {
+  if (openTile && openTile !== except) { openTile.style.transform = ""; openTile = null; }
+}
+document.addEventListener("pointerdown", (e) => { if (!e.target.closest(".wrap")) closeOpen(); });
+
+function wireTiles(list, kind) {
+  list.querySelectorAll("[data-del]").forEach(btn => btn.onclick = async (e) => {
+    e.stopPropagation();
+    const id = btn.dataset.del;
+    openTile = null;
+    const body = await post("/api/delete/" + encodeURIComponent(id));
+    if (body && body.ok) { queueKey = ""; archiveKey = ""; if (body.state) render(body.state); loadArchive(); }
+  });
+  list.querySelectorAll(".tile").forEach(tile => {
+    tile.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || e.target.closest("button")) return;
+      gesture = { tile, id: tile.parentElement.dataset.id, x0: e.clientX, y0: e.clientY, mode: null,
+                  base: tile === openTile ? SWIPE_OPEN : 0, kind, pointerId: e.pointerId };
+    });
+  });
+}
+
+function over(id, x, y) {
+  const r = document.getElementById(id).getBoundingClientRect();
+  return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+}
+const idle = () => state && state.run_state === "idle";
+/** Where a dragged tile would land: "box" (load it), "queue" (archive tile: run again) or null. */
+function dropTarget(g, x, y) {
+  if (idle() && over("drop", x, y)) return "box";
+  if (g.kind === "archive" && over("queue-panel", x, y)) return "queue";
+  return null;
+}
+
+document.addEventListener("pointermove", (e) => {
+  const g = gesture;
+  if (!g || e.pointerId !== g.pointerId) return;
+  const dx = e.clientX - g.x0, dy = e.clientY - g.y0;
+  if (!g.mode) {
+    if (Math.hypot(dx, dy) < 8) return;
+    if (Math.abs(dx) > Math.abs(dy) && (dx < 0 || g.base)) g.mode = "swipe";
+    else if (g.kind === "archive" || idle()) g.mode = "drag";
+    else { gesture = null; return; }
+    closeOpen(g.tile);
+    hidePop();
+    g.tile.classList.add("dragging");
+    if (g.mode === "drag") {
+      const r = g.tile.getBoundingClientRect();
+      g.ghost = g.tile.cloneNode(true);
+      g.ghost.classList.add("ghost");
+      Object.assign(g.ghost.style, { width: r.width + "px", left: r.left + "px", top: r.top + "px" });
+      g.offset = [e.clientX - r.left, e.clientY - r.top];
+      document.body.appendChild(g.ghost);
+      g.tile.style.opacity = ".35";
+    }
+  }
+  e.preventDefault();
+  if (g.mode === "swipe") {
+    g.tile.style.transform = `translateX(${Math.min(0, Math.max(SWIPE_OPEN - 30, g.base + dx))}px)`;
+  } else {
+    g.ghost.style.left = (e.clientX - g.offset[0]) + "px";
+    g.ghost.style.top = (e.clientY - g.offset[1]) + "px";
+    const t = dropTarget(g, e.clientX, e.clientY);
+    document.getElementById("drop").classList.toggle("over", t === "box");
+    document.getElementById("queue-panel").classList.toggle("over", t === "queue");
+  }
+}, { passive: false });
+
+function endGesture(e, cancel) {
+  const g = gesture;
+  if (!g || e.pointerId !== g.pointerId) return;
+  gesture = null;
+  g.tile.classList.remove("dragging");
+  if (g.mode === "swipe") {
+    const x = g.base + (e.clientX - g.x0);
+    if (!cancel && x < SWIPE_OPEN / 2) { g.tile.style.transform = `translateX(${SWIPE_OPEN}px)`; openTile = g.tile; }
+    else { g.tile.style.transform = ""; if (openTile === g.tile) openTile = null; }
+  } else if (g.mode === "drag") {
+    g.ghost.remove();
+    g.tile.style.opacity = "";
+    document.getElementById("drop").classList.remove("over");
+    document.getElementById("queue-panel").classList.remove("over");
+    const t = cancel ? null : dropTarget(g, e.clientX, e.clientY);
+    if (t) {
+      dropKey = ""; queueKey = ""; archiveKey = "";
+      const url = g.kind === "queue" ? "/api/load/" + encodeURIComponent(g.id)
+        : "/api/requeue/" + encodeURIComponent(g.id) + (t === "box" ? "?load=true" : "");
+      post(url).then(loadArchive);
+      return;
+    }
+  }
+  if (state) { queueKey = ""; dropKey = ""; render(state); }
+}
+document.addEventListener("pointerup", (e) => endGesture(e, false));
+document.addEventListener("pointercancel", (e) => endGesture(e, true));
+
+// ---- thumbnail hover preview --------------------------------------------------------------
+const pop = document.getElementById("pop");
+function showPop(el, x, y) {
+  pop.querySelector("img").src = thumbUrl(el.dataset.thumb);
+  pop.hidden = false;
+  const w = pop.offsetWidth || 400, h = pop.offsetHeight || 300;
+  pop.style.left = Math.max(8, Math.min(x + 24, innerWidth - w - 8)) + "px";
+  pop.style.top = Math.max(8, Math.min(y - h / 2, innerHeight - h - 8)) + "px";
+}
+function hidePop() { pop.hidden = true; }
+pop.querySelector("img").addEventListener("load", () => { if (!pop.hidden) { const r = pop.getBoundingClientRect(); if (r.bottom > innerHeight) pop.style.top = Math.max(8, innerHeight - r.height - 8) + "px"; } });
+document.addEventListener("mouseover", (e) => {
+  const t = e.target.closest && e.target.closest(".thumb");
+  if (t && !gesture) showPop(t, e.clientX, e.clientY);
+});
+document.addEventListener("mouseout", (e) => { if (e.target.closest && e.target.closest(".thumb")) hidePop(); });
+// touch screens: tap a thumbnail to open/close the big preview
+document.addEventListener("click", (e) => {
+  const t = e.target.closest && e.target.closest(".thumb");
+  if (t && matchMedia("(hover: none)").matches) { if (pop.hidden) showPop(t, e.clientX, e.clientY); else hidePop(); }
+  else if (!t && matchMedia("(hover: none)").matches) hidePop();
+});
+
+// ---- move head: jog pad + click on the bed map ---------------------------------------------
 let jogStep = 10;
 let moveTarget = null;  // shown until the head gets there
+let showCut = true;
+let cutFor = null;
 
 function canMove(s) {
   return s && s.machine.connected && s.run_state === "idle" &&
@@ -220,6 +505,7 @@ function renderMove(s) {
   const [bw, bh] = s.bed || [1220, 610];
   const map = document.getElementById("bedmap");
   map.setAttribute("viewBox", `-10 -10 ${bw + 20} ${bh + 20}`);
+  for (const id of ["bedrect", "cut"]) { const el = document.getElementById(id); el.setAttribute("width", bw); el.setAttribute("height", bh); }
   map.classList.toggle("off", !ok);
   const grid = document.getElementById("grid");
   if (!grid.childElementCount) {
@@ -234,9 +520,19 @@ function renderMove(s) {
   if (moveTarget && Math.hypot(m.pos[0] - moveTarget[0], m.pos[1] - moveTarget[1]) < 0.5 && !m.busy) moveTarget = null;
   t.setAttribute("visibility", moveTarget ? "visible" : "hidden");
   if (moveTarget) t.setAttribute("transform", `translate(${moveTarget[0]} ${moveTarget[1]})`);
+
+  // the loaded job, drawn where it will cut
+  const jobId = s.job ? s.job.id : null;
+  const cut = document.getElementById("cut");
+  if (jobId !== cutFor) { cutFor = jobId; if (jobId) cut.setAttribute("href", "/api/loaded.svg?job=" + encodeURIComponent(jobId)); }
+  cut.setAttribute("visibility", jobId && showCut ? "visible" : "hidden");
   const box = document.getElementById("jobbox"), b = s.job && s.job.laser_bounds;
-  box.setAttribute("visibility", b ? "visible" : "hidden");
+  box.setAttribute("visibility", b && showCut ? "visible" : "hidden");
   if (b) { box.setAttribute("x", b[0]); box.setAttribute("y", b[1]); box.setAttribute("width", b[2] - b[0]); box.setAttribute("height", b[3] - b[1]); }
+  const tc = document.getElementById("togglecut");
+  tc.disabled = !jobId;
+  tc.textContent = showCut ? "Hide cut" : "Show cut";
+  tc.setAttribute("aria-pressed", String(showCut));
   document.querySelectorAll("[data-jog]").forEach(btn => { btn.disabled = !ok; });
   document.getElementById("jobcorner").disabled = !ok || !b;
 }
@@ -275,6 +571,11 @@ document.getElementById("jobcorner").addEventListener("click", (e) => {
   const b = state && state.job && state.job.laser_bounds;
   if (b) moveTo(Math.round(b[0]), Math.round(b[1]));
 });
+document.getElementById("togglecut").addEventListener("click", (e) => {
+  e.currentTarget.blur();
+  showCut = !showCut;
+  if (state) renderMove(state);
+});
 document.querySelectorAll("[data-step]").forEach(btn => btn.addEventListener("click", (e) => {
   e.currentTarget.blur();
   jogStep = Number(btn.dataset.step);
@@ -283,11 +584,12 @@ document.querySelectorAll("[data-step]").forEach(btn => btn.addEventListener("cl
 const ARROWS = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] };
 window.addEventListener("keydown", (e) => {
   const d = ARROWS[e.key];
-  if (!d || e.altKey || e.ctrlKey || e.metaKey) return;
+  if (!d || !onMoveTab() || e.altKey || e.ctrlKey || e.metaKey || e.target.tagName === "INPUT") return;
   e.preventDefault();
   if (!e.repeat) jog(d[0], d[1]);  // held keys don't stream moves
 });
 
+// ---- polling + buttons ------------------------------------------------------------------
 async function poll() {
   try {
     const r = await fetch("/api/state", { cache: "no-store" });
@@ -304,8 +606,9 @@ function bind(id, fn) {
 bind("start", () => post("/api/start"));
 bind("pause", () => post(state && state.run_state === "paused" ? "/api/resume" : "/api/pause"));
 bind("stop", () => post("/api/stop"));
+bind("stop2", () => post("/api/stop"));
 bind("home", () => post("/api/home"));
-bind("refresh", () => post("/api/refresh"));
+bind("refresh", () => { queueKey = ""; archiveKey = ""; post("/api/refresh"); loadArchive(); });
 
 // USB arcade button = keyboard key. Swallow it on keydown *and* keyup (capture
 // phase) so it can never also activate a focused button such as Stop or Unload.
@@ -323,6 +626,8 @@ window.addEventListener("keyup", (e) => { if (isStartKey(e)) { e.preventDefault(
 
 poll();
 setInterval(poll, 500);
+loadArchive();
+setInterval(loadArchive, 10000);
 </script>
 </body>
 </html>

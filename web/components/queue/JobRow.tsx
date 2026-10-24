@@ -2,9 +2,11 @@
 
 import { useState } from "react";
 import { formatDuration } from "@/lib/job";
-import { jobAction } from "@/lib/queue";
-import { availableAction, STATUS_LABEL, type JobStatus, type QueueJob } from "@/lib/queueModel";
+import { deleteJob, jobAction } from "@/lib/queue";
+import { availableAction, canDelete, STATUS_LABEL, type JobStatus, type QueueJob } from "@/lib/queueModel";
 import { Button } from "../ui/Button";
+import { SwipeToDelete } from "./SwipeToDelete";
+import { ThumbPreview } from "./ThumbPreview";
 
 const PILL: Record<JobStatus, string> = {
   queued: "bg-stone-100 text-stone-700",
@@ -20,10 +22,14 @@ interface Props {
   job: QueueJob;
   position?: number;
   viewer: { id: string; isTeacher: boolean } | null;
+  thumbUrl: string | null;
+  /** Archive tiles show when the job finished instead of when it was queued. */
+  archived?: boolean;
   onChanged(): void;
 }
 
-export function JobRow({ job, position, viewer, onChanged }: Props) {
+/** One job tile: thumbnail, details, Cancel/Stop, and swipe left to delete. */
+export function JobRow({ job, position, viewer, thumbUrl, archived, onChanged }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const action = viewer ? availableAction(job, viewer) : null;
@@ -48,17 +54,34 @@ export function JobRow({ job, position, viewer, onChanged }: Props) {
     }
   };
 
+  const remove = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await deleteJob(job);
+      onChanged();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const when = archived && job.finishedAt ? job.finishedAt : job.queuedAt;
   return (
-    <li className={`rounded-xl bg-white p-4 ring-1 ${mineToo ? "ring-teal-300" : "ring-stone-200"}`}>
+    <li>
+      <SwipeToDelete enabled={canDelete(job, viewer)} onDelete={() => void remove()} label={job.name}>
+    <div className={`rounded-xl bg-white p-3 ring-1 ${mineToo ? "ring-teal-300" : "ring-stone-200"}`} tabIndex={canDelete(job, viewer) ? 0 : undefined}>
       <div className="flex flex-wrap items-center gap-3">
         {position !== undefined && <span className="grid h-7 w-7 place-items-center rounded-full bg-stone-100 text-xs font-bold text-stone-600">{position}</span>}
+        <ThumbPreview url={thumbUrl} name={job.name} />
         <div className="min-w-0 flex-1">
           <p className="truncate font-medium">{job.name}</p>
           <p className="truncate text-xs text-stone-500">
             {owner}
             {job.materialName && ` · ${job.materialName}`}
             {job.estSeconds != null && ` · about ${formatDuration(job.estSeconds)}`}
-            {` · ${new Date(job.queuedAt).toLocaleString([], { dateStyle: "short", timeStyle: "short" })}`}
+            {` · ${archived ? "finished " : ""}${new Date(when).toLocaleString([], { dateStyle: "short", timeStyle: "short" })}`}
           </p>
         </div>
         <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${PILL[job.status]}`}>
@@ -76,7 +99,11 @@ export function JobRow({ job, position, viewer, onChanged }: Props) {
         </div>
       )}
       {job.status === "failed" && job.error && <p className="mt-2 rounded-lg bg-red-50 p-2 text-sm text-red-800">Why it failed: {job.error}</p>}
+      {/* A stopped job goes back in the queue with a note about its last run. */}
+      {(job.status === "queued" || job.status === "loaded") && job.error && <p className="mt-2 rounded-lg bg-amber-50 p-2 text-sm text-amber-900">Last run: {job.error}</p>}
       {error && <p className="mt-2 text-sm text-red-700">{error}</p>}
+    </div>
+      </SwipeToDelete>
     </li>
   );
 }

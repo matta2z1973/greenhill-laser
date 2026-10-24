@@ -110,7 +110,7 @@ export async function queueJob(ask: (dup: DuplicateJob) => Promise<DuplicateChoi
     const queued = await submitJob(
       job,
       { designId: scene.id, designName: name, materialId: scene.materialId, estimatedSeconds: Math.round(estimateJob(job, DEFAULT_MACHINE).totalSeconds) },
-      { replaceJobId },
+      { replaceJobId, thumbnail: await renderThumbnail(scene, { width: 720, height: 480 }).catch(() => null) },
     );
     const link = { href: "/queue", label: "See the queue" };
     if (queued.replaceFailed) {

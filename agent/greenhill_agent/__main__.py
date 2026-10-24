@@ -59,7 +59,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         profile.serial_port = args.port
     machine = build_machine(profile, args.simulate)
     source = build_source(profile)
-    agent = Agent(machine, source, profile, auto_load=not args.no_auto_load)
+    agent = Agent(machine, source, profile, auto_load=args.auto_load)
     agent.tick()  # first connection attempt before the page comes up
     agent.refresh_queue()
     agent.start_background()
@@ -137,7 +137,9 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--profile", type=Path, help="profile JSON (default profiles/lasersaur.json)")
     r.add_argument("--port", help="serial port, overrides the profile (e.g. COM3)")
     r.add_argument("--simulate", action="store_true", help="use the built-in firmware simulator")
-    r.add_argument("--no-auto-load", action="store_true", help="don't load the oldest queued job automatically")
+    # Off by default: the operator drags the job they want into the kiosk's green box.
+    r.add_argument("--auto-load", action="store_true", help="load the oldest queued job automatically")
+    r.add_argument("--no-auto-load", action="store_false", dest="auto_load", help=argparse.SUPPRESS)
     r.set_defaults(fn=cmd_run)
 
     c = sub.add_parser("compile", help="validate and compile a greenhill-job file")

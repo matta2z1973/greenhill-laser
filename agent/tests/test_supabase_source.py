@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -63,6 +64,15 @@ class FakeSupabase:
                 return False
             if op == "in" and str(row.get(key)) not in val.strip("()").split(","):
                 return False
+            if op == "not" and val.startswith("in.") and \
+                    str(row.get(key)) in val[3:].strip("()").split(","):
+                return False
+            if op in ("gte", "lt") and key in row and row[key] is not None:
+                a, b = datetime.fromisoformat(row[key]), datetime.fromisoformat(val)
+                if (op == "gte" and a < b) or (op == "lt" and a >= b):
+                    return False
+            if op in ("gte", "lt") and row.get(key) is None:
+                return False
         return True
 
     def handler(self, req: httpx.Request) -> httpx.Response:
@@ -85,14 +95,24 @@ class FakeSupabase:
                 for r in rows:
                     r.update(json.loads(req.content))
                 return httpx.Response(200, json=rows)
+            if req.method == "DELETE":
+                for r in rows:
+                    del self.jobs[r["id"]]
+                return httpx.Response(200, json=rows)
         if path == "/rest/v1/machines" and req.method == "PATCH":
             self.machine.update(json.loads(req.content))
             return httpx.Response(204)
-        if path.startswith("/storage/v1/object/jobs/"):
-            key = httpx.URL(path).path.removeprefix("/storage/v1/object/jobs/")
-            if key in self.files:
-                return httpx.Response(200, content=self.files[key])
-            return httpx.Response(404, json={"message": "Object not found"})
+        for bucket in ("jobs", "job-thumbs"):
+            prefix = f"/storage/v1/object/{bucket}/"
+            if path.startswith(prefix):
+                key = f"{bucket}:{path.removeprefix(prefix)}" if bucket != "jobs" else path.removeprefix(prefix)
+                if req.method == "DELETE":
+                    self.files.pop(key, None)
+                    return httpx.Response(200, json={})
+                if key in self.files:
+                    ctype = "image/png" if bucket == "job-thumbs" else "application/json"
+                    return httpx.Response(200, content=self.files[key], headers={"content-type": ctype})
+                return httpx.Response(404, json={"message": "Object not found"})
         return httpx.Response(404)
 
 
@@ -322,8 +342,9 @@ def test_web_stop_request_stops_running_job(rig: Rig) -> None:
     rig.agent.tick()
     rig.sim.hold = False
     assert rig.agent.state.run_state == "idle"
-    assert rig.fake.jobs["a"]["status"] == "failed"
-    assert rig.fake.jobs["a"]["error"] == "Stopped from the web app"
+    a = rig.fake.jobs["a"]
+    assert a["status"] == "queued" and a["stop_requested"] is False  # back in line, not failed
+    assert a["error"].startswith("Stopped from the web app")
     rig.wait(lambda: rig.machine.status().stops == frozenset({"requested"}))
 
 
@@ -338,3 +359,60 @@ def test_queue_outage_does_not_wedge_a_running_job(rig: Rig) -> None:
     rig.agent.source._http._transport = httpx.MockTransport(down)  # type: ignore[attr-defined]
     rig.wait(lambda: rig.agent.state.run_state == "idle")
     assert "Finished" in rig.agent.state.message
+
+
+def test_archive_lists_finished_jobs_in_range(fake: FakeSupabase) -> None:
+    fake.add_job("old", status="done", finished_at="2026-10-01T10:00:00+00:00")
+    fake.add_job("new", status="failed", error="Door opened", finished_at="2026-10-23T10:00:00+00:00")
+    fake.add_job("wait")
+    src = make_source(fake)
+    all_ = src.list_archive()
+    assert {j.id for j in all_} == {"old", "new"}
+    recent = src.list_archive(since=datetime(2026, 10, 20, tzinfo=timezone.utc))
+    assert [(j.id, j.status, j.error) for j in recent] == [("new", "failed", "Door opened")]
+    assert recent[0].submitted_by == "kid@greenhill.org"
+
+
+def test_delete_removes_row_and_files_but_never_a_running_job(fake: FakeSupabase) -> None:
+    fake.add_job("a", thumbnail_path="owner1/a.png")
+    fake.files["job-thumbs:owner1/a.png"] = b"png"
+    fake.add_job("b", status="running")
+    src = make_source(fake)
+    src.delete("a")
+    assert "a" not in fake.jobs and "owner1/a.json" not in fake.files
+    assert "job-thumbs:owner1/a.png" not in fake.files
+    with pytest.raises(JobSourceError, match="running"):
+        src.delete("b")
+    assert "b" in fake.jobs
+
+
+def test_thumbnail_from_storage_or_drawn_from_the_job(fake: FakeSupabase) -> None:
+    fake.add_job("a", thumbnail_path="owner1/a.png")
+    fake.files["job-thumbs:owner1/a.png"] = b"\x89PNG"
+    fake.add_job("b", thumbnail_path=None)
+    src = make_source(fake)
+    assert src.thumbnail("a") == (b"\x89PNG", "image/png")
+    data, ctype = src.thumbnail("b") or (b"", "")
+    assert ctype == "image/svg+xml" and b"<path" in data
+    assert src.thumbnail("missing") is None
+
+
+def test_requeue_archived_job_goes_to_the_end(fake: FakeSupabase) -> None:
+    fake.add_job("a", status="failed", error="boom", finished_at="2026-10-23T10:00:00+00:00")
+    src = make_source(fake)
+    assert src.requeue("a") == "a"
+    a = fake.jobs["a"]
+    assert a["status"] == "queued" and a["error"] is None and a["finished_at"] is None
+    assert a["queued_at"] > "2026-10-23T10:00:09"
+    with pytest.raises(JobSourceError, match="no longer in the archive"):
+        src.requeue("a")
+
+
+def test_stopped_job_keeps_its_place_with_a_note(fake: FakeSupabase) -> None:
+    fake.add_job("a", status="running", stop_requested=True, started_at="x")
+    src = make_source(fake)
+    before = fake.jobs["a"]["queued_at"]
+    src.requeue_stopped("a", "Stopped at the laser at 40%.")
+    a = fake.jobs["a"]
+    assert (a["status"], a["queued_at"], a["stop_requested"], a["started_at"]) == ("queued", before, False, None)
+    assert src.list_queued()[0].note == "Stopped at the laser at 40%."
