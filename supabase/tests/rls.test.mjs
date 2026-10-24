@@ -75,3 +75,28 @@ await as(mac); await db.exec(`update public.jobs set status='running' where id='
 await as(stu)
 const third = (await db.query(`insert into public.jobs (name, job_path) values ('keychain', 'z') returning id`)).rows[0].id
 await expectErr(`select public.replace_queued_job('${newJ}', '${third}')`, 'cannot replace a running job')
+// delete + thumbnails
+await as(stu)
+const delMine = (await db.query(`insert into public.jobs (name, job_path) values ('del', 'x') returning id`)).rows[0].id
+const delOther = (await db.query(`insert into public.jobs (name, job_path) values ('keep', 'x') returning id`)).rows[0].id
+await db.exec(`reset role; select set_config('test.uid', '${other}', false); set role authenticated;`)
+await db.exec(`update public.profiles set role='student' where id='${other}'`)
+await as(stu2)
+const nd = (await db.query(`delete from public.jobs where id='${delOther}'`)).affectedRows
+nd === 0 ? ok('student cannot delete others\' jobs') : bad('deleted other job')
+await as(stu); const md = (await db.query(`delete from public.jobs where id='${delMine}'`)).affectedRows
+md === 1 ? ok('owner deletes own queued job') : bad('owner delete ' + md)
+await as(mac); await db.exec(`update public.jobs set status='running' where id='${delOther}'`)
+await as(stu); const rd = (await db.query(`delete from public.jobs where id='${delOther}'`)).affectedRows
+rd === 0 ? ok('owner cannot delete a running job') : bad('deleted running')
+await as(mac); const mr = (await db.query(`delete from public.jobs where id='${delOther}'`)).affectedRows
+mr === 0 ? ok('kiosk cannot delete a running job') : bad('machine deleted running')
+await db.exec(`update public.jobs set status='done' where id='${delOther}'`)
+const mdn = (await db.query(`delete from public.jobs where id='${delOther}'`)).affectedRows
+mdn === 1 ? ok('kiosk deletes archived job') : bad('machine archive delete ' + mdn)
+await as(stu); await db.exec(`insert into storage.objects (bucket_id, name) values ('job-thumbs', '${stu}/t.png')`); ok('student uploads own thumbnail')
+await expectErr(`insert into storage.objects (bucket_id, name) values ('job-thumbs', '${stu2}/t.png')`, 'student cannot upload into another folder')
+await as(stu2); const tv = (await db.query(`select count(*)::int c from storage.objects where bucket_id='job-thumbs'`)).rows[0].c
+tv === 1 ? ok('everyone signed in sees job thumbnails') : bad('thumb visibility ' + tv)
+const jv = (await db.query(`select count(*)::int c from storage.objects where bucket_id='jobs'`)).rows[0].c
+jv === 0 ? ok('job files stay private') : bad('job file leak ' + jv)

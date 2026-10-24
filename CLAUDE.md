@@ -22,7 +22,8 @@ teachers, many of them beginners: favor clear, friendly UI and readable error me
 - `agent/` — Python 3 package `greenhill_agent`. Venv at `agent/.venv`. `pytest`.
   Golden tests compare serial output with the old Python 2.7 driveboardapp.
 - `supabase/` — migrations in `migrations/` (never edit an applied migration; add a new one).
-  `npm test` runs RLS tests in an in-memory Postgres.
+  `npm test` runs RLS tests in an in-memory Postgres. Pushing to `main` applies new migrations
+  to the hosted database (`.github/workflows/supabase-migrations.yml`, secret `SUPABASE_DB_URL`).
 
 ## Conventions
 

@@ -16,6 +16,12 @@ Lasersaur's Driveboard controller and firmware are unchanged.
 
 See each folder's README to run it.
 
+## Deploying
+
+Pushing to `main` deploys both halves of the cloud side: Vercel rebuilds the web app, and a
+GitHub Action applies any new files in `supabase/migrations/` to the Supabase database (after
+the security tests pass). The laser PC is updated by hand: `git pull` and restart the agent.
+
 ## Status
 
 Work log and roadmap: `GREENHILL_TODO.md` in the old driveboardapp folder

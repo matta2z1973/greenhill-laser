@@ -1,0 +1,47 @@
+# Apply new database migrations to Supabase when they reach main, alongside Vercel's deploy
+# of the web app. The security (RLS) tests must pass first.
+name: Supabase migrations
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "supabase/migrations/**"
+      - "supabase/deploy-migrations.sh"
+      - ".github/workflows/supabase-migrations.yml"
+  workflow_dispatch: # "Run workflow" button on the Actions tab
+
+# Never run two deploys against the database at once.
+concurrency:
+  group: supabase-migrations
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  migrate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: supabase/package-lock.json
+
+      - name: Security tests (RLS, in-memory Postgres)
+        working-directory: supabase
+        run: |
+          npm ci
+          npm test
+
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.122.0
+
+      - name: Apply new migrations
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: supabase/deploy-migrations.sh
