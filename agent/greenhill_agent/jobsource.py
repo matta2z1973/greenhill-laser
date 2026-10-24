@@ -303,8 +303,13 @@ class SupabaseJobSource(JobSource):
     def heartbeat(self, snapshot: dict[str, Any]) -> None:
         m = snapshot.get("machine", {})
         job = snapshot.get("job")
+        state = snapshot.get("run_state", "idle")
+        if not m.get("connected"):
+            state = "offline"
+        elif state == "idle" and any(k != "requested" for k in m.get("stops", [])):
+            state = "error"  # limit switch or firmware error: someone must home it at the laser
         status = {
-            "state": snapshot.get("run_state", "idle") if m.get("connected") else "offline",
+            "state": state,
             "ready": m.get("ready"), "door_open": m.get("door_open"),
             "chiller_off": m.get("chiller_off"), "stop_messages": m.get("stop_messages", []),
             "message": snapshot.get("message", ""),

@@ -7,6 +7,8 @@ import { materialUuid } from "./materials";
 import {
   ACTIVE_STATUSES,
   buildJobRow,
+  findDuplicate,
+  nextVersionName,
   deriveMachine,
   friendlyQueueError,
   jobFilePath,
@@ -33,14 +35,34 @@ export interface DesignMeta {
 export interface QueuedJob {
   id: string;
   status: "queued";
+  /** Set when replacing was asked for but the old copy had already started. */
+  replaceFailed?: string;
+}
+
+export interface DuplicateJob {
+  job: QueueJob;
+  /** Name to use if the student keeps both, e.g. "Keychain v2". */
+  versionName: string;
 }
 
 const JOB_COLUMNS =
   "id, name, owner_id, est_seconds, status, progress, stop_requested, error, queued_at, started_at, finished_at, owner:profiles(full_name, email), material:materials(name)";
 export const MACHINE_ID = "lasersaur";
 
-/** Upload the job file first, then insert the row (the agent never sees a row without a file). */
-export async function submitJob(job: GreenhillJob, meta: DesignMeta): Promise<QueuedJob> {
+/** The student's own job with this name that is still in the queue, if any. */
+export async function findMyQueuedCopy(name: string): Promise<DuplicateJob | null> {
+  const [uid, jobs] = await Promise.all([requireUserId(), listQueue()]);
+  const dup = findDuplicate(jobs, uid, name);
+  if (!dup) return null;
+  const mine = [...jobs, ...(await listMyRecentJobs(50).catch(() => []))].filter((j) => j.ownerId === uid).map((j) => j.name);
+  return { job: dup, versionName: nextVersionName(name, mine) };
+}
+
+/**
+ * Upload the job file first, then insert the row (the agent never sees a row without a file).
+ * With `replaceJobId` the new job takes that waiting job's place in line and the old one is canceled.
+ */
+export async function submitJob(job: GreenhillJob, meta: DesignMeta, opts: { replaceJobId?: string } = {}): Promise<QueuedJob> {
   const sb = getSupabase();
   const uid = await requireUserId();
   const id = newId();
@@ -62,6 +84,11 @@ export async function submitJob(job: GreenhillJob, meta: DesignMeta): Promise<Qu
   if (error) {
     await sb.storage.from("jobs").remove([path]); // don't leave an orphan file behind
     throw new Error(friendlyQueueError(error.message, "The job couldn't be queued."));
+  }
+  if (opts.replaceJobId) {
+    const r = await sb.rpc("replace_queued_job", { old_job: opts.replaceJobId, new_job: id });
+    // The new job is queued either way; it just goes to the back of the line.
+    if (r.error) return { id, status: "queued", replaceFailed: r.error.message };
   }
   return { id, status: "queued" };
 }

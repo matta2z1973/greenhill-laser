@@ -73,14 +73,20 @@ Open <http://127.0.0.1:8765/> in a full-screen browser on the laser PC (e.g.
 status, the loaded job (passes, estimated time, area) and the queue, with big **Start / Pause
 / Stop** buttons and a small **Home**.
 
-- The oldest queued job is loaded automatically (`--no-auto-load` to pick by hand). Loading
-  only compiles; it never moves the machine.
+- The oldest queued job is loaded automatically (`--no-auto-load` to pick by hand); **Load**
+  next to any queued job swaps it in. Each job shows who sent it (name, or email if the profile
+  has no name). Loading only compiles; it never moves the machine.
 - **Start** works only when a job is loaded, the machine is connected, idle and ready, the
   door is closed, the chiller is on and there is no error. After a Stop it clears the stop
   state by itself. After a limit or firmware error you need **Home** first.
 - **USB arcade button:** configure it to send one of `start_keys` (F13 is ideal because no
   normal keyboard has it). The kiosk page must have focus. Key repeat is ignored and presses
   are debounced.
+- **Move head:** click the bed map to send the head there, or jog with the arrow pad / arrow
+  keys (1, 10 or 50 mm). Moves run at `seekrate` with the laser at 0 %, are clamped to the bed,
+  and are refused while a job runs or after a limit/firmware error until **Home**. **Job** goes
+  to the loaded job's top-left corner. As in the old app, moves are allowed with the lid open.
+  This is kiosk-only; the web app has no motion controls.
 - **Pause** stops sending new commands, but whatever the firmware has already buffered still
   runs (same as the old app), so pausing takes a moment. **Stop** halts straight away.
 - Finished jobs move to `<folder>/done/`. Failed or stopped ones go to `<folder>/failed/` with

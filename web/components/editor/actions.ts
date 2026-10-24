@@ -4,7 +4,7 @@ import { useEditor } from "@/lib/editor/store";
 import { baseName, designToObjects, ImportError, importFile, placeOnBed } from "@/lib/import";
 import { buildJob, estimateJob, validateJob, type GreenhillJob } from "@/lib/job";
 import { DEFAULT_MACHINE } from "@/lib/machine";
-import { submitJob } from "@/lib/queue";
+import { findMyQueuedCopy, submitJob, type DuplicateJob } from "@/lib/queue";
 import { objectsBounds, type SceneObject } from "@/lib/scene";
 import { renderThumbnail } from "@/lib/editor/thumbnail";
 import { saveDesign } from "@/lib/storage";
@@ -82,18 +82,43 @@ export async function downloadJob(): Promise<string[]> {
   return [];
 }
 
-export async function queueJob(): Promise<string[]> {
-  const { job, errors } = await prepareJob();
-  if (!job || errors.length) return errors;
+export type DuplicateChoice = "replace" | "version" | null;
+
+/**
+ * Queue the current design. If the student already has a job with this name in the queue,
+ * `ask` lets them replace it (keeping its place in line) or queue a numbered version.
+ */
+export async function queueJob(ask: (dup: DuplicateJob) => Promise<DuplicateChoice>): Promise<string[]> {
+  const prepared = await prepareJob();
+  let job = prepared.job;
+  if (!job || prepared.errors.length) return prepared.errors;
   const { scene, toast } = useEditor.getState();
+  let name = scene.name || job.name;
+  // If the lookup fails we still queue: a duplicate is a nuisance, a lost job is worse.
+  const dup = await findMyQueuedCopy(name).catch(() => null);
+  let replaceJobId: string | undefined;
+  if (dup) {
+    const choice = await ask(dup);
+    if (!choice) return [];
+    if (choice === "replace") replaceJobId = dup.job.id;
+    else {
+      name = dup.versionName;
+      job = { ...job, name }; // the kiosk shows the name inside the job file
+    }
+  }
   try {
-    await submitJob(job, {
-      designId: scene.id,
-      designName: scene.name,
-      materialId: scene.materialId,
-      estimatedSeconds: Math.round(estimateJob(job, DEFAULT_MACHINE).totalSeconds),
-    });
-    toast("success", "Job queued! Go to the laser and press Start.", { href: "/queue", label: "See the queue" });
+    const queued = await submitJob(
+      job,
+      { designId: scene.id, designName: name, materialId: scene.materialId, estimatedSeconds: Math.round(estimateJob(job, DEFAULT_MACHINE).totalSeconds) },
+      { replaceJobId },
+    );
+    const link = { href: "/queue", label: "See the queue" };
+    if (queued.replaceFailed) {
+      const started = /no longer waiting/i.test(queued.replaceFailed);
+      toast("warn", `${started ? `Your earlier "${name}" had already started` : `The earlier "${name}" couldn't be replaced`}, so this copy was added to the end of the line. Cancel the old one on the queue page if you don't need it.`, link);
+    }
+    else if (replaceJobId) toast("success", `Replaced "${name}" in the queue. It kept its place in line.`, link);
+    else toast("success", `"${name}" queued! Go to the laser and press Start.`, link);
     return [];
   } catch (e) {
     return [e instanceof Error ? e.message : "The job couldn't be queued."];

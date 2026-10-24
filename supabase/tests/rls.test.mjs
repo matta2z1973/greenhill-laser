@@ -56,3 +56,22 @@ const m = (await db.query(`update public.machines set status='{"state":"idle"}' 
 await as(stu); await db.exec(`insert into storage.objects (bucket_id, name) values ('jobs', '${stu}/a.json')`); ok('student writes own folder')
 await expectErr(`insert into storage.objects (bucket_id, name) values ('jobs', '${stu2}/a.json')`, 'student cannot write other folder')
 await as(mac); const so = (await db.query(`select count(*)::int c from storage.objects`)).rows[0].c; so === 1 ? ok('machine reads job files') : bad('machine files ' + so)
+// re-queueing: queued_at is the server's, replace keeps the old place in line
+await as(stu)
+const early = (await db.query(`insert into public.jobs (name, job_path, queued_at) values ('jump', 'x', '2000-01-01') returning queued_at`)).rows[0].queued_at
+early.getFullYear() > 2000 ? ok('student cannot backdate queued_at') : bad('queue jump ' + early)
+const oldJ = (await db.query(`insert into public.jobs (name, job_path) values ('keychain', 'x') returning id, queued_at`)).rows[0]
+await new Promise((r) => setTimeout(r, 5))
+const newJ = (await db.query(`insert into public.jobs (name, job_path) values ('keychain', 'y') returning id`)).rows[0].id
+await as(tea)
+const other = (await db.query(`select id from public.profiles where email='other@greenhill.org'`)).rows[0].id
+await db.exec(`reset role; select set_config('test.uid', '${other}', false); set role authenticated;`)
+await expectErr(`select public.replace_queued_job('${oldJ.id}', '${newJ}')`, 'cannot replace someone else\'s job')
+await as(stu); await db.query(`select public.replace_queued_job('${oldJ.id}', '${newJ}')`)
+const rows = (await db.query(`select id, status, queued_at from public.jobs where id in ('${oldJ.id}', '${newJ}')`)).rows
+const o = rows.find((r) => r.id === oldJ.id), nw = rows.find((r) => r.id === newJ)
+o.status === 'canceled' && nw.status === 'queued' && +nw.queued_at === +oldJ.queued_at ? ok('replace cancels old, new takes its place') : bad('replace ' + JSON.stringify(rows))
+await as(mac); await db.exec(`update public.jobs set status='running' where id='${newJ}'`)
+await as(stu)
+const third = (await db.query(`insert into public.jobs (name, job_path) values ('keychain', 'z') returning id`)).rows[0].id
+await expectErr(`select public.replace_queued_job('${newJ}', '${third}')`, 'cannot replace a running job')

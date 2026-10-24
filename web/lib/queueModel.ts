@@ -98,6 +98,31 @@ export function buildJobRow(input: {
   };
 }
 
+// ---- queueing the same design again --------------------------------------------------------
+
+const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+const VERSION = /^(.*?)\s+v(\d+)$/i;
+
+/** A waiting job can be swapped for a new copy; one on the laser already cutting can't. */
+export const canReplace = (j: Pick<QueueJob, "status">) => j.status === "queued" || j.status === "loaded";
+
+/** The viewer's own active job with this name (a replaceable one first), if any. */
+export function findDuplicate(jobs: QueueJob[], uid: string, name: string): QueueJob | null {
+  const mine = sortQueue(jobs).filter((j) => j.ownerId === uid && sameName(j.name, name));
+  return mine.find(canReplace) ?? mine[0] ?? null;
+}
+
+/** "Keychain" → "Keychain v2", skipping version numbers the viewer's jobs already use. */
+export function nextVersionName(name: string, existing: string[]): string {
+  const base = (name.trim().match(VERSION)?.[1] ?? name.trim()) || "Untitled design";
+  let top = 1;
+  for (const e of existing) {
+    const m = e.trim().match(VERSION);
+    if (m && sameName(m[1], base)) top = Math.max(top, Number(m[2]));
+  }
+  return `${base} v${top + 1}`;
+}
+
 export type JobAction = "cancel" | "stop";
 
 /**
@@ -175,7 +200,11 @@ export function deriveMachine(row: MachineRow | null, now: number = Date.now()):
 /** One-line summary for the status card. */
 export function machineHeadline(m: MachineView): { title: string; detail: string; tone: "gray" | "green" | "blue" | "amber" | "red" } {
   if (m.state === "offline") return { title: "Offline", detail: "The laser's computer isn't connected. Ask a teacher.", tone: "gray" };
-  if (m.state === "error") return { title: "Needs attention", detail: m.message ?? "The laser reported a problem.", tone: "red" };
+  if (m.state === "error") {
+    const limit = m.stopMessages.some((t) => /limit/i.test(t));
+    const what = limit ? "A limit switch was hit." : (m.stopMessages[0] ?? m.message ?? "The laser reported a problem.");
+    return { title: "Needs attention", detail: `${what} A teacher needs to home the laser at the machine before the next cut.`, tone: "red" };
+  }
   if (m.doorOpen) return { title: "Door open", detail: "Close the lid before starting.", tone: "amber" };
   if (m.chillerOff) return { title: "Chiller off", detail: "The water chiller must be on before cutting.", tone: "amber" };
   if (m.state === "running") return { title: "Cutting", detail: m.loadedJobName ? `Running “${m.loadedJobName}”` : "A job is running.", tone: "blue" };

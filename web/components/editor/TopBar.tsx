@@ -7,14 +7,17 @@ import { ACCEPTED_EXTENSIONS } from "@/lib/import";
 import { Button } from "../ui/Button";
 import { Logo } from "../app/AppHeader";
 import { UserNav } from "../app/UserNav";
-import { downloadJob, importFiles, queueJob, saveCurrentDesign } from "./actions";
+import type { DuplicateJob } from "@/lib/queue";
+import { downloadJob, importFiles, queueJob, saveCurrentDesign, type DuplicateChoice } from "./actions";
 
 interface Props {
   onErrors(errors: string[]): void;
   onOpen(): void;
+  /** Asked when this design is already in the student's queue. */
+  onDuplicate(dup: DuplicateJob): Promise<DuplicateChoice>;
 }
 
-export function TopBar({ onErrors, onOpen }: Props) {
+export function TopBar({ onErrors, onOpen, onDuplicate }: Props) {
   const name = useEditor((s) => s.scene.name);
   const canUndo = useEditor((s) => s.past.length > 0);
   const canRedo = useEditor((s) => s.future.length > 0);
@@ -27,7 +30,7 @@ export function TopBar({ onErrors, onOpen }: Props) {
 
   const run = async (kind: "download" | "queue") => {
     setBusy(kind);
-    const errors = kind === "download" ? await downloadJob() : await queueJob();
+    const errors = kind === "download" ? await downloadJob() : await queueJob(onDuplicate);
     setBusy(null);
     if (errors.length) onErrors(errors);
   };

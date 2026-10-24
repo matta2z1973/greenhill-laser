@@ -38,7 +38,16 @@
   table { width: 100%; border-collapse: collapse; }
   td, th { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
   .row { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
-  @media (max-width: 700px) { .buttons { grid-template-columns: 1fr; } .big { font-size: 30px; padding: 24px; } }
+  .move { display: grid; grid-template-columns: 1fr auto; gap: 20px; align-items: start; }
+  #bedmap { width: 100%; height: auto; display: block; cursor: crosshair; border-radius: 8px; touch-action: manipulation; }
+  #bedmap.off { cursor: not-allowed; opacity: .5; }
+  .pad { display: grid; grid-template-columns: repeat(3, 64px); grid-template-rows: repeat(3, 64px); gap: 8px; }
+  .pad button { background: #33404d; font-size: 28px; font-weight: 700; }
+  .pad button:not(:disabled):hover { background: #44505e; }
+  .steps { display: flex; gap: 6px; margin-top: 12px; }
+  .steps button { background: #26303a; padding: 6px 10px; font-size: 15px; border: 2px solid transparent; }
+  .steps button[aria-pressed="true"] { border-color: #9cd1ff; background: #173a5c; }
+  @media (max-width: 700px) { .buttons, .move { grid-template-columns: 1fr; } .big { font-size: 30px; padding: 24px; } }
 </style>
 </head>
 <body>
@@ -62,6 +71,35 @@
     <button id="start" class="big" disabled>START</button>
     <button id="pause" class="big" disabled>PAUSE</button>
     <button id="stop" class="big">STOP</button>
+  </section>
+
+  <section class="panel">
+    <div class="row"><h2>Move head</h2><span class="muted" id="headpos"></span></div>
+    <div class="move">
+      <div>
+        <svg id="bedmap" viewBox="-10 -10 1240 630" role="img" aria-label="Laser bed: click to move the head there">
+          <rect x="0" y="0" width="1220" height="610" fill="#0c0f12" stroke="#2c333c" stroke-width="3"/>
+          <g id="grid" stroke="#1d242c" stroke-width="1"></g>
+          <rect id="jobbox" fill="rgba(31,157,85,.15)" stroke="#26c06a" stroke-width="3" stroke-dasharray="12 8" visibility="hidden"/>
+          <g id="target" visibility="hidden"><circle r="10" fill="none" stroke="#e0a800" stroke-width="3" stroke-dasharray="6 4"/></g>
+          <g id="head"><circle r="14" fill="none" stroke="#ff5252" stroke-width="4"/><path d="M-26 0H26M0 -26V26" stroke="#ff5252" stroke-width="3"/></g>
+          <text id="hover" fill="#9aa5b1" font-size="28" x="1210" y="600" text-anchor="end"></text>
+        </svg>
+        <div class="muted" style="font-size:15px;margin-top:6px">Click the bed to move the head there. The laser stays off. Green dashes = the loaded job.</div>
+      </div>
+      <div>
+        <div class="pad">
+          <span></span><button data-jog="0,-1" title="Up (↑ key)">↑</button><span></span>
+          <button data-jog="-1,0" title="Left (← key)">←</button>
+          <button id="jobcorner" title="Go to the loaded job's top-left corner" style="font-size:15px">Job</button>
+          <button data-jog="1,0" title="Right (→ key)">→</button>
+          <span></span><button data-jog="0,1" title="Down (↓ key)">↓</button><span></span>
+        </div>
+        <div class="steps" id="steps">
+          <button data-step="1">1 mm</button><button data-step="10" aria-pressed="true">10 mm</button><button data-step="50">50 mm</button>
+        </div>
+      </div>
+    </div>
   </section>
 
   <section class="panel">
@@ -126,6 +164,7 @@ function render(s) {
     job.className = "";
     job.innerHTML = `<div class="row"><strong style="font-size:24px">${esc(s.job.name)}</strong>` +
       (s.run_state === "idle" ? `<button class="small" id="unload">Unload</button>` : "") + `</div>` +
+      (s.job.submitted_by ? `<div style="font-size:18px">from ${esc(s.job.submitted_by)}</div>` : "") +
       `<div class="muted">about ${esc(s.job.est_time)} · air assist ${s.job.air_assist ? "on" : "off"}` +
       (b ? ` · area ${b[0].toFixed(0)},${b[1].toFixed(0)} to ${b[2].toFixed(0)},${b[3].toFixed(0)} mm` : "") + `</div>` +
       `<table>${passes}</table>` +
@@ -151,7 +190,9 @@ function render(s) {
 
   const q = document.getElementById("queue");
   q.innerHTML = s.queue.length ? s.queue.map(j =>
-    `<tr><td>${esc(j.name)}<div class="muted">${esc(j.id)}</div>` +
+    `<tr><td><strong>${esc(j.name)}</strong>` +
+    `<div class="muted">${j.submitted_by ? esc(j.submitted_by) : "unknown sender"}` +
+    (j.submitted_at ? ` · ${esc(new Date(j.submitted_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }))}` : "") + `</div>` +
     (j.error ? `<div class="msg err">${esc(j.error)}</div>` : "") + `</td>` +
     `<td style="text-align:right"><button class="small" data-load="${esc(j.id)}" ${running ? "disabled" : ""}>Load</button></td></tr>`
   ).join("") : `<tr><td class="muted">Nothing queued.</td></tr>`;
@@ -159,9 +200,93 @@ function render(s) {
     btn.onclick = (e) => { e.currentTarget.blur(); post("/api/load/" + encodeURIComponent(btn.dataset.load)); };
   });
 
+  renderMove(s);
+
   document.getElementById("keyhint").textContent =
     "Start key: " + s.start_keys.join(" or ") + " (this page must be focused).";
 }
+
+// ---- move head: jog pad + click on the bed map ---------------------------------
+let jogStep = 10;
+let moveTarget = null;  // shown until the head gets there
+
+function canMove(s) {
+  return s && s.machine.connected && s.run_state === "idle" &&
+    !(s.machine.stops.length && !(s.machine.stops.length === 1 && s.machine.stops[0] === "requested"));
+}
+
+function renderMove(s) {
+  const m = s.machine, ok = canMove(s);
+  const [bw, bh] = s.bed || [1220, 610];
+  const map = document.getElementById("bedmap");
+  map.setAttribute("viewBox", `-10 -10 ${bw + 20} ${bh + 20}`);
+  map.classList.toggle("off", !ok);
+  const grid = document.getElementById("grid");
+  if (!grid.childElementCount) {
+    let d = "";
+    for (let x = 100; x < bw; x += 100) d += `M${x} 0V${bh}`;
+    for (let y = 100; y < bh; y += 100) d += `M0 ${y}H${bw}`;
+    grid.innerHTML = `<path d="${d}"/>`;
+  }
+  document.getElementById("head").setAttribute("transform", `translate(${m.pos[0]} ${m.pos[1]})`);
+  document.getElementById("headpos").textContent = m.connected ? `head at x ${m.pos[0].toFixed(1)}  y ${m.pos[1].toFixed(1)} mm` : "";
+  const t = document.getElementById("target");
+  if (moveTarget && Math.hypot(m.pos[0] - moveTarget[0], m.pos[1] - moveTarget[1]) < 0.5 && !m.busy) moveTarget = null;
+  t.setAttribute("visibility", moveTarget ? "visible" : "hidden");
+  if (moveTarget) t.setAttribute("transform", `translate(${moveTarget[0]} ${moveTarget[1]})`);
+  const box = document.getElementById("jobbox"), b = s.job && s.job.laser_bounds;
+  box.setAttribute("visibility", b ? "visible" : "hidden");
+  if (b) { box.setAttribute("x", b[0]); box.setAttribute("y", b[1]); box.setAttribute("width", b[2] - b[0]); box.setAttribute("height", b[3] - b[1]); }
+  document.querySelectorAll("[data-jog]").forEach(btn => { btn.disabled = !ok; });
+  document.getElementById("jobcorner").disabled = !ok || !b;
+}
+
+function bedPoint(e) {
+  const map = document.getElementById("bedmap");
+  const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(map.getScreenCTM().inverse());
+  const [bw, bh] = (state && state.bed) || [1220, 610];
+  return [Math.round(Math.min(Math.max(p.x, 0), bw)), Math.round(Math.min(Math.max(p.y, 0), bh))];
+}
+
+function moveTo(x, y) {
+  if (!canMove(state)) return;
+  moveTarget = [x, y];
+  post(`/api/move?x=${x}&y=${y}`);
+}
+
+function jog(dx, dy) {
+  if (!canMove(state)) return;
+  post(`/api/jog?dx=${dx * jogStep}&dy=${dy * jogStep}`);
+}
+
+document.getElementById("bedmap").addEventListener("click", (e) => { const [x, y] = bedPoint(e); moveTo(x, y); });
+document.getElementById("bedmap").addEventListener("mousemove", (e) => {
+  const [x, y] = bedPoint(e);
+  document.getElementById("hover").textContent = `${x}, ${y} mm`;
+});
+document.getElementById("bedmap").addEventListener("mouseleave", () => { document.getElementById("hover").textContent = ""; });
+document.querySelectorAll("[data-jog]").forEach(btn => btn.addEventListener("click", (e) => {
+  e.currentTarget.blur();
+  const [dx, dy] = btn.dataset.jog.split(",").map(Number);
+  jog(dx, dy);
+}));
+document.getElementById("jobcorner").addEventListener("click", (e) => {
+  e.currentTarget.blur();
+  const b = state && state.job && state.job.laser_bounds;
+  if (b) moveTo(Math.round(b[0]), Math.round(b[1]));
+});
+document.querySelectorAll("[data-step]").forEach(btn => btn.addEventListener("click", (e) => {
+  e.currentTarget.blur();
+  jogStep = Number(btn.dataset.step);
+  document.querySelectorAll("[data-step]").forEach(b => b.setAttribute("aria-pressed", String(b === btn)));
+}));
+const ARROWS = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] };
+window.addEventListener("keydown", (e) => {
+  const d = ARROWS[e.key];
+  if (!d || e.altKey || e.ctrlKey || e.metaKey) return;
+  e.preventDefault();
+  if (!e.repeat) jog(d[0], d[1]);  // held keys don't stream moves
+});
 
 async function poll() {
   try {

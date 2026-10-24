@@ -113,3 +113,30 @@ export function dropIndex(mids: number[], from: number, pointerY: number): numbe
   });
   return n;
 }
+
+/** Colours handed out for new steps: clearly different on screen and from each other. */
+export const STEP_PALETTE = ["#FF0000", "#0000FF", "#00A000", "#FF00FF", "#FFA500", "#00FFFF", "#800080", "#8B4513", "#808080", "#FFC0CB"];
+
+/** A colour no shape in the design uses yet, so it becomes its own step. */
+export function unusedColor(objects: SceneObject[]): string {
+  const used = new Set(colorUsage(objects).map((u) => u.color));
+  const free = STEP_PALETTE.find((c) => !used.has(c));
+  if (free) return free;
+  // Palette exhausted: step through hues until one is free (stays deterministic for tests).
+  for (let i = 1; ; i++) {
+    const c = `#${((i * 0x9e3779) & 0xffffff).toString(16).padStart(6, "0").toUpperCase()}`;
+    if (!used.has(c) && c !== "#FFFFFF") return c;
+  }
+}
+
+/** Every stroke/fill colour used by these objects (images have their own steps and are skipped). */
+export function colorsIn(objects: SceneObject[]): string[] {
+  return colorUsage(objects).map((u) => u.color);
+}
+
+/** Paint every stroke and fill of an object (and everything inside a group) one colour. */
+export function recolor(obj: SceneObject, color: string): SceneObject {
+  if (obj.kind === "group") return { ...obj, children: obj.children.map((c) => recolor(c, color)) };
+  if (obj.kind === "image") return obj;
+  return { ...obj, shapes: obj.shapes.map((s) => ({ ...s, stroke: s.stroke && color, fill: s.fill && color })) };
+}

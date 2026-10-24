@@ -96,6 +96,14 @@ def create_app(agent: Agent) -> FastAPI:
     def home() -> JSONResponse:
         return act(agent.home)
 
+    @app.post("/api/jog")
+    def jog(dx: float = 0.0, dy: float = 0.0) -> JSONResponse:
+        return act(agent.jog, dx, dy)
+
+    @app.post("/api/move")
+    def move(x: float, y: float) -> JSONResponse:
+        return act(agent.move_to, x, y)
+
     @app.post("/api/load/{job_id}")
     def load(job_id: str) -> JSONResponse:
         return act(agent.load, job_id)

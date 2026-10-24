@@ -96,3 +96,44 @@ describe("operations rows", () => {
     expect(applyMaterial(rows, acrylic)[0]).toMatchObject({ speed: acrylic.cut.speed, power: acrylic.cut.power });
   });
 });
+
+describe("moving shapes to another step", () => {
+  const ply = getMaterial("plywood-3mm");
+
+  it("gives selected shapes a new step that starts with the old step's settings", async () => {
+    const { useEditor } = await import("@/lib/editor/store");
+    const ed = useEditor.getState();
+    ed.loadScene({ ...useEditor.getState().scene, objects: [], operations: [] });
+    ed.addObjects([box("a", 0, 0), box("b", 20, 0), box("c", 40, 0)]);
+    const red = useEditor.getState().scene.operations[0];
+    useEditor.getState().setRow(red.id, { power: 42 }, "power");
+    useEditor.getState().setSelection(["b"]);
+    useEditor.getState().moveSelectionToStep(null);
+
+    const s = useEditor.getState().scene;
+    expect(s.operations).toHaveLength(2);
+    const [first, second] = s.operations;
+    expect(first.source).toEqual({ kind: "color", color: "#FF0000" });
+    expect(second.source).toEqual({ kind: "color", color: "#0000FF" }); // red is taken
+    expect(second).toMatchObject({ operation: "cut", power: 42, speed: first.speed });
+    const b = s.objects.find((o) => o.id === "b") as VectorObject;
+    expect(b.shapes[0].stroke).toBe("#0000FF");
+
+    // One undo puts it back.
+    useEditor.getState().undo();
+    expect(useEditor.getState().scene.operations).toHaveLength(1);
+    expect((useEditor.getState().scene.objects[1] as VectorObject).shapes[0].stroke).toBe("#FF0000");
+  });
+
+  it("moves shapes into an existing step, dropping the emptied one", async () => {
+    const { useEditor } = await import("@/lib/editor/store");
+    const ed = useEditor.getState();
+    ed.loadScene({ ...ed.scene, objects: [], operations: [] });
+    ed.addObjects([box("a", 0, 0), box("b", 20, 0, 10, 10, "#0000FF")]);
+    useEditor.getState().setSelection(["b"]);
+    useEditor.getState().moveSelectionToStep("#FF0000");
+    const s = useEditor.getState().scene;
+    expect(s.operations.map((r) => r.source)).toEqual([{ kind: "color", color: "#FF0000" }]);
+    expect(syncOperations(s.operations, s.objects, ply, false)).toHaveLength(1);
+  });
+});

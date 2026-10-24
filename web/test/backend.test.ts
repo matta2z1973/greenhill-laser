@@ -7,8 +7,10 @@ import {
   availableAction,
   buildJobRow,
   deriveMachine,
+  findDuplicate,
   jobFromRow,
   machineHeadline,
+  nextVersionName,
   OFFLINE_AFTER_MS,
   sortQueue,
   type JobRow,
@@ -168,6 +170,13 @@ describe("machine status", () => {
     expect(machineHeadline(deriveMachine(row({ state: "running", loaded_job_name: "box" }, 0), now))).toMatchObject({ title: "Cutting", tone: "blue" });
     expect(deriveMachine(row({ state: "exploded" }, 0), now).state).toBe("idle"); // unknown → idle
   });
+
+  it("turns a limit-switch hit red and says to home the laser", () => {
+    const m = deriveMachine(row({ state: "error", stop_messages: ["Limit switch hit (x1)"] }, 0), now);
+    const h = machineHeadline(m);
+    expect(h).toMatchObject({ title: "Needs attention", tone: "red" });
+    expect(h.detail).toMatch(/limit switch.*home the laser/i);
+  });
 });
 
 describe("sign-in helpers", () => {
@@ -191,5 +200,29 @@ describe("sign-in helpers", () => {
     expect(safeNextPath("/\\evil.com")).toBe("/");
     expect(safeNextPath("https://evil.com")).toBe("/");
     expect(safeNextPath(null)).toBe("/");
+  });
+});
+
+describe("queueing the same design again", () => {
+  const job = (id: string, name: string, status: QueueJob["status"], ownerId = UID, queuedAt = "2026-10-24T10:00:00Z"): QueueJob => ({
+    id, name, ownerId, status, queuedAt, ownerName: null, ownerEmail: null, materialName: null, estSeconds: null, progress: 0, stopRequested: false, error: null, startedAt: null, finishedAt: null,
+  });
+
+  it("finds the student's own waiting copy by name, ignoring case and other people", () => {
+    const jobs = [job("a", "Keychain", "queued", "someone-else"), job("b", "keychain ", "queued"), job("c", "Keychain", "done")];
+    expect(findDuplicate(jobs, UID, "Keychain")?.id).toBe("b");
+    expect(findDuplicate(jobs, UID, "Coaster")).toBeNull();
+  });
+
+  it("prefers a copy that can still be replaced", () => {
+    const jobs = [job("run", "Box", "running", UID, "2026-10-24T09:00:00Z"), job("wait", "Box", "queued")];
+    expect(findDuplicate(jobs, UID, "Box")?.id).toBe("wait");
+    expect(findDuplicate([jobs[0]], UID, "Box")?.id).toBe("run");
+  });
+
+  it("numbers versions after the highest one used", () => {
+    expect(nextVersionName("Keychain", ["Keychain"])).toBe("Keychain v2");
+    expect(nextVersionName("Keychain", ["Keychain", "Keychain v2", "keychain v4", "Coaster v9"])).toBe("Keychain v5");
+    expect(nextVersionName("Keychain v2", ["Keychain v2"])).toBe("Keychain v3");
   });
 });

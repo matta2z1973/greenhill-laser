@@ -10,7 +10,8 @@
 import { create } from "zustand";
 import { IDENTITY, multiply, translate, type Mat } from "../geometry";
 import { BUILTIN_MATERIALS, DEFAULT_MATERIAL_ID, getMaterial, type Material } from "../materials";
-import { applyMaterial, moveRow, sortByRank, syncOperations, withOperation } from "../operations";
+import { colorName } from "../import/color";
+import { applyMaterial, colorsIn, moveRow, recolor, sortByRank, syncOperations, unusedColor, withOperation } from "../operations";
 import { emptyScene, newId, type OperationRow, type OperationType, type Scene, type SceneObject } from "../scene";
 import { cloneWithNewIds, groupObjects, levelOf, replaceLevel, toLocal, ungroupObjects, worldView } from "../sceneTree";
 
@@ -57,6 +58,8 @@ interface EditorState {
   setRow(id: string, patch: Partial<Pick<OperationRow, "speed" | "power" | "passes" | "pxsize">>, field: string): void;
   setRowOperation(id: string, op: OperationType): void;
   reorderRows(from: number, to: number): void;
+  /** Recolour the selected shapes so they run in another step; null = a new step of their own. */
+  moveSelectionToStep(color: string | null): void;
   setMaterial(id: string): void;
   setMaterials(list: Material[]): void;
   setName(name: string): void;
@@ -250,6 +253,33 @@ export const useEditor = create<EditorState>()((set, get) => {
     reorderRows(from, to) {
       if (from === to) return;
       get().commit((s) => ({ ...s, operations: moveRow(s.operations, from, to), manualOrder: true }));
+    },
+
+    moveSelectionToStep(target) {
+      const sel = new Set(get().selection);
+      const { children } = currentLevel(get());
+      const picked = children.filter((o) => sel.has(o.id));
+      const from = colorsIn(picked);
+      if (!from.length) return get().toast("info", "Photos and images always have their own step. Select lines or shapes to move them.");
+      if (target && from.length === 1 && from[0] === target) return;
+      const color = target ?? unusedColor(get().scene.objects);
+      editLevel((ch) => ch.map((o) => (sel.has(o.id) ? recolor(o, color) : o)));
+      if (!target && from.length === 1) {
+        // The new step starts with the settings of the step the shapes came from, right after it.
+        get().commit((s) => {
+          const src = s.operations.find((r) => r.source.kind === "color" && r.source.color === from[0]);
+          const idx = s.operations.findIndex((r) => r.source.kind === "color" && r.source.color === color);
+          if (idx < 0) return s;
+          const rows = s.operations.filter((_, i) => i !== idx);
+          const moved = src ? { ...src, id: s.operations[idx].id, source: s.operations[idx].source } : s.operations[idx];
+          rows.splice(src ? rows.indexOf(src) + 1 : rows.length, 0, moved);
+          return { ...s, operations: rows };
+        });
+        // Both commits are one action for the student.
+        const { past } = get();
+        set({ past: past.slice(0, -1) });
+      }
+      get().toast("success", target ? `Moved to the ${colorName(color)} step.` : `Moved to a new step (${colorName(color)}). Set its speed and power under Steps.`);
     },
 
     setMaterial(id) {

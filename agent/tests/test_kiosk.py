@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import time
 from pathlib import Path
@@ -171,3 +172,55 @@ def test_cannot_load_while_running(rig: Rig) -> None:
     with pytest.raises(AgentError):
         rig.agent.home()
     rig.agent.stop()
+
+
+def test_loaded_job_shows_who_sent_it(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    rig.agent.auto_load = False
+    queue(rig, "a.json")
+    real = rig.source.list_queued
+    monkeypatch.setattr(rig.source, "list_queued", lambda: [
+        dataclasses.replace(q, submitted_by="Ada Lovelace") for q in real()])
+    rig.agent.refresh_queue()
+    s = rig.client.get("/api/state").json()
+    assert s["queue"][0]["submitted_by"] == "Ada Lovelace"
+    r = rig.client.post("/api/load/a.json", headers=HDR)
+    assert r.json()["state"]["job"]["submitted_by"] == "Ada Lovelace"
+
+
+def head(rig: Rig) -> tuple[float, float]:
+    pos = rig.machine.status().pos
+    return round(pos[0], 1), round(pos[1], 1)
+
+
+def test_click_to_move_and_jog_with_laser_off(rig: Rig) -> None:
+    r = rig.client.post("/api/move?x=100&y=50", headers=HDR)
+    assert r.status_code == 200, r.text
+    rig.wait(lambda: head(rig) == (100.0, 50.0) and rig.machine.status().ready)
+    assert rig.client.post("/api/jog?dx=10&dy=-20", headers=HDR).status_code == 200
+    rig.wait(lambda: head(rig) == (110.0, 30.0) and rig.machine.status().ready)
+    # laser off, at the seek rate
+    lines = [e for e in rig.sim.state.executed if e[0] == "line"]
+    assert lines and all(e[3] == 0 and e[2] == 6000 for e in lines), lines
+
+
+def test_moves_are_clamped_to_the_bed(rig: Rig) -> None:
+    rig.client.post("/api/move?x=5000&y=-30", headers=HDR)
+    rig.wait(lambda: head(rig) == (1220.0, 0.0) and rig.machine.status().ready)
+
+
+def test_quick_jogs_add_up(rig: Rig) -> None:
+    for _ in range(3):
+        assert rig.client.post("/api/jog?dx=10", headers=HDR).status_code == 200
+    rig.wait(lambda: head(rig) == (30.0, 0.0) and rig.machine.status().ready)
+
+
+def test_cannot_move_while_running(rig: Rig) -> None:
+    queue(rig)
+    rig.wait(lambda: rig.ready())
+    assert rig.client.post("/api/start", headers=HDR).status_code == 200
+    r = rig.client.post("/api/move?x=10&y=10", headers=HDR)
+    assert r.status_code == 409 and "while a job is running" in r.json()["error"]
+
+
+def test_move_requires_post_header(rig: Rig) -> None:
+    assert rig.client.post("/api/move?x=10&y=10").status_code == 403

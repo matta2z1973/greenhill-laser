@@ -12,8 +12,10 @@ import {
   type AlignMode,
 } from "@/lib/editor/transformOps";
 import { selectedObjects, useEditor } from "@/lib/editor/store";
+import { colorName } from "@/lib/import/color";
 import { DEFAULT_MACHINE } from "@/lib/machine";
-import { isOffBed } from "@/lib/scene";
+import { colorsIn, OPERATION_LABEL } from "@/lib/operations";
+import { isOffBed, type OperationRow } from "@/lib/scene";
 import { canUngroup } from "@/lib/sceneTree";
 import { Button } from "../ui/Button";
 import { Icon, type IconName } from "../ui/Icon";
@@ -38,7 +40,7 @@ export function ArrangePanel() {
   // World-space copies of the selection (memoised: they are fresh objects each time).
   const objs = useMemo(() => selectedObjects({ scene, selection, focus }), [scene, selection, focus]);
   const total = scene.objects.length;
-  const { updateMatrices, duplicateSelected, deleteSelected, selectAll, groupSelected, ungroupSelected } = useEditor.getState();
+  const { updateMatrices, duplicateSelected, deleteSelected, selectAll, groupSelected, ungroupSelected, moveSelectionToStep } = useEditor.getState();
   const [lockAspect, setLockAspect] = useState(true);
 
   if (!objs.length) {
@@ -117,6 +119,8 @@ export function ArrangePanel() {
         </div>
       </div>
 
+      <StepPicker colors={colorsIn(objs)} rows={scene.operations} onMove={moveSelectionToStep} />
+
       <div className="flex flex-wrap gap-2 border-t border-stone-200 pt-4">
         {objs.length > 1 && (
           <Button icon="group" onClick={groupSelected} title="Group (Ctrl+G)">
@@ -135,6 +139,46 @@ export function ArrangePanel() {
           Delete
         </Button>
       </div>
+    </div>
+  );
+}
+
+/**
+ * Which step the selected lines run in. Steps follow colours, so moving shapes to another step
+ * recolours them; "New step" gives them a colour of their own.
+ */
+function StepPicker({ colors, rows, onMove }: { colors: string[]; rows: OperationRow[]; onMove: (color: string | null) => void }) {
+  if (!colors.length) return null;
+  let n = 0;
+  const steps = rows.map((r) => ({ row: r, number: r.operation === "ignore" ? null : ++n })).filter((s) => s.row.source.kind === "color");
+  const current = colors.length === 1 ? colors[0] : "";
+  const label = (r: OperationRow, num: number | null) => {
+    const color = r.source.kind === "color" ? colorName(r.source.color) : "";
+    return `${num ? `Step ${num}` : "Skipped"}: ${color} · ${OPERATION_LABEL[r.operation]}`;
+  };
+  return (
+    <div>
+      <label htmlFor="step-picker" className="mb-1 block text-[11px] font-medium uppercase tracking-wide text-stone-500">
+        Laser step
+      </label>
+      <div className="flex items-center gap-2">
+        {current && <span className="h-5 w-5 shrink-0 rounded-md border border-stone-300" style={{ background: current }} aria-hidden />}
+        <select
+          id="step-picker"
+          value={current}
+          onChange={(e) => onMove(e.target.value === "new" ? null : e.target.value)}
+          className="min-w-0 flex-1 rounded-lg border border-stone-300 bg-white px-2 py-1.5 text-sm"
+        >
+          {!current && <option value="">Several steps ({colors.length} colors)</option>}
+          {steps.map(({ row, number }) => (
+            <option key={row.id} value={row.source.kind === "color" ? row.source.color : ""}>
+              {label(row, number)}
+            </option>
+          ))}
+          <option value="new">+ New step (new color)</option>
+        </select>
+      </div>
+      <p className="mt-1 text-xs text-stone-500">Pick a step to run the selected lines with different settings. Ungroup first to pick single lines.</p>
     </div>
   );
 }

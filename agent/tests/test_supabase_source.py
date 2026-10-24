@@ -206,6 +206,19 @@ def test_heartbeat_publishes_machine_status(fake: FakeSupabase) -> None:
     assert fake.machine["status"]["state"] == "offline" and fake.machine["current_job_id"] is None
 
 
+def test_heartbeat_reports_limit_hit_as_error(fake: FakeSupabase) -> None:
+    src = make_source(fake)
+    src.heartbeat({"machine": {"connected": True, "stops": ["x1"],
+                               "stop_messages": ["Limit switch hit (x1)"]},
+                   "run_state": "idle", "job": None})
+    assert fake.machine["status"]["state"] == "error"
+    assert fake.machine["status"]["stop_messages"] == ["Limit switch hit (x1)"]
+    # a plain Stop press is not an error
+    src.heartbeat({"machine": {"connected": True, "stops": ["requested"]},
+                   "run_state": "idle", "job": None})
+    assert fake.machine["status"]["state"] == "idle"
+
+
 def test_token_is_refreshed_before_expiry(fake: FakeSupabase) -> None:
     now = [1000.0]
     src = make_source(fake, clock=lambda: now[0])

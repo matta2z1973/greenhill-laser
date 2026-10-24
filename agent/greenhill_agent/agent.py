@@ -17,6 +17,7 @@ from .compiler import CompiledJob, JobValidationError, compile_job, estimate, fo
 from .driveboard.protocol import STOP_MESSAGES
 from .jobsource import JobSource, JobSourceError, RemoteFlags
 from .machine import Machine
+from .ops import Absolute, Move, SetFeedrate, SetIntensity
 from .profile import MachineProfile
 
 log = logging.getLogger(__name__)
@@ -77,6 +78,7 @@ class Agent:
         self._stop_event = threading.Event()
         self._last_progress_report = 0.0
         self._last_reconnect = float("-inf")
+        self._head_target: tuple[float, float] | None = None  # last jog/move sent, while moving
 
     # ------------------------------------------------------------------ background
 
@@ -223,7 +225,11 @@ class Agent:
                 self.source.release(job_id)
                 self.state.failed_loads[job_id] = f"Internal error compiling job: {e}"
                 raise AgentError(f"Internal error compiling job: {e}") from e
-            self.state.loaded = LoadedJob(job_id, compiled, summarize(compiled))
+            summary = summarize(compiled)
+            # who sent it, so the person at the laser knows whose material to put in
+            summary["submitted_by"] = next(
+                (q["submitted_by"] for q in self._queue_cache if q["id"] == job_id), None)
+            self.state.loaded = LoadedJob(job_id, compiled, summary)
             self.state.message, self.state.message_is_error = f'Loaded "{compiled.name}"', False
             self.source.report_progress(job_id, "loaded", 0.0)
 
@@ -253,24 +259,8 @@ class Agent:
             why = self.start_blockers()
             if why:
                 raise AgentError("Cannot start: " + "; ".join(why))
-            st = self.machine.status()
-            if st.only_user_stop:
-                # A previous Stop left the firmware in stop mode. Leave it and wait for
-                # a clean status frame: a stale frame still carrying the stop flag
-                # would otherwise make the driver throw the new job away.
-                self.machine.clear_stop()
-                deadline = self._clock() + clear_timeout
-                while True:
-                    self.lock.release()
-                    try:
-                        time.sleep(0.05)
-                    finally:
-                        self.lock.acquire()
-                    st = self.machine.status()
-                    if st.connected and st.ready and not st.stops:
-                        break
-                    if self._clock() > deadline:
-                        raise AgentError("Machine did not leave stop mode; try Home")
+            if self.machine.status().only_user_stop:
+                self._leave_user_stop(clear_timeout)
                 why = self.start_blockers()
                 if why:
                     raise AgentError("Cannot start: " + "; ".join(why))
@@ -284,6 +274,57 @@ class Agent:
             self.state.message, self.state.message_is_error = f'Running "{loaded.compiled.name}"', False
             self._last_progress_report = self._clock()
             self._quietly(self.source.report_progress, loaded.id, "running", 0.0)
+
+    def _leave_user_stop(self, timeout: float) -> None:
+        """A previous Stop left the firmware in stop mode. Leave it and wait for a clean
+        status frame: a stale frame still carrying the stop flag would otherwise make the
+        driver throw the next commands away. Call with the lock held."""
+        self.machine.clear_stop()
+        deadline = self._clock() + timeout
+        while True:
+            self.lock.release()
+            try:
+                time.sleep(0.05)
+            finally:
+                self.lock.acquire()
+            st = self.machine.status()
+            if st.connected and st.ready and not st.stops:
+                return
+            if self._clock() > deadline:
+                raise AgentError("Machine did not leave stop mode; try Home")
+
+    def move_to(self, x: float, y: float, clear_timeout: float = 3.0) -> None:
+        """Move the head (laser off, seek rate), clamped to the bed. Kiosk only, like the old
+        app's move tool; refused during a job and after a limit/firmware error until Home."""
+        with self.lock:
+            if self.state.run_state != "idle":
+                raise AgentError("Cannot move the head while a job is running")
+            st = self.machine.status()
+            if not st.connected:
+                raise AgentError("Machine not connected")
+            if st.stops and not st.only_user_stop:
+                reasons = ", ".join(STOP_MESSAGES.get(k, k) for k in sorted(st.stops))
+                raise AgentError(f"Home the machine first ({reasons})")
+            if st.paused:
+                raise AgentError("Machine is paused")
+            if st.only_user_stop:
+                self._leave_user_stop(clear_timeout)
+            x = round(min(max(float(x), 0.0), self.profile.bed_width), 2)
+            y = round(min(max(float(y), 0.0), self.profile.bed_height), 2)
+            # Explicit zero power and absolute mode, whatever the last job left set.
+            self.machine.run([SetIntensity(0), SetFeedrate(self.profile.seekrate), Absolute(),
+                              Move(x, y)])
+            self._head_target = (x, y)
+            self.state.message, self.state.message_is_error = f"Moving head to {x:g}, {y:g} mm", False
+
+    def jog(self, dx: float, dy: float) -> None:
+        """Move the head by dx, dy mm. Quick repeated jogs add up from the last target, not
+        from wherever the head happens to be mid-move."""
+        with self.lock:
+            st = self.machine.status()
+            moving = st.busy and self._head_target is not None
+            bx, by = self._head_target if moving else (st.pos[0], st.pos[1])
+            self.move_to(bx + float(dx), by + float(dy))
 
     def pause(self) -> None:
         with self.lock:
@@ -337,4 +378,5 @@ class Agent:
                 "message_is_error": self.state.message_is_error,
                 "start_blockers": self.start_blockers(),
                 "start_keys": list(self.profile.kiosk.start_keys),
+                "bed": [self.profile.bed_width, self.profile.bed_height],
             }

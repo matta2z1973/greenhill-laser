@@ -5,9 +5,11 @@ import { useEditor } from "@/lib/editor/store";
 import { useView } from "@/lib/editor/viewStore";
 import { ACCEPTED_EXTENSIONS } from "@/lib/import";
 import { Icon } from "../ui/Icon";
-import { importFiles } from "./actions";
+import type { DuplicateJob } from "@/lib/queue";
+import { importFiles, type DuplicateChoice } from "./actions";
 import { ArrangePanel } from "./ArrangePanel";
 import { CanvasStage } from "./canvas/CanvasStage";
+import { DuplicateJobDialog } from "./DuplicateJobDialog";
 import { EmptyState } from "./EmptyState";
 import { GroupBanner } from "./GroupBanner";
 import { ErrorsDialog } from "./ErrorsDialog";
@@ -32,6 +34,17 @@ export default function Editor() {
   const preview = useEditor((s) => s.preview);
   const [errors, setErrors] = useState<string[]>([]);
   const [openDialog, setOpenDialog] = useState(false);
+  const [duplicate, setDuplicate] = useState<{ dup: DuplicateJob; answer(c: DuplicateChoice): void } | null>(null);
+  const askDuplicate = (dup: DuplicateJob) =>
+    new Promise<DuplicateChoice>((resolve) =>
+      setDuplicate({
+        dup,
+        answer: (c) => {
+          setDuplicate(null);
+          resolve(c);
+        },
+      }),
+    );
   const [dragging, setDragging] = useState(false);
   const pickerRef = useRef<HTMLInputElement>(null);
 
@@ -54,7 +67,7 @@ export default function Editor() {
         void importFiles(Array.from(e.dataTransfer.files), at);
       }}
     >
-      <TopBar onErrors={setErrors} onOpen={() => setOpenDialog(true)} />
+      <TopBar onErrors={setErrors} onOpen={() => setOpenDialog(true)} onDuplicate={askDuplicate} />
 
       <div className="flex min-h-0 flex-1">
         <SidePanel side="left" title="Steps" widthClass="w-80" className="flex flex-col">
@@ -102,6 +115,7 @@ export default function Editor() {
       <Toasts />
       <ErrorsDialog errors={errors} onClose={() => setErrors([])} />
       <OpenDialog open={openDialog} onClose={() => setOpenDialog(false)} />
+      <DuplicateJobDialog dup={duplicate?.dup ?? null} onAnswer={(c) => duplicate?.answer(c)} />
     </div>
   );
 }

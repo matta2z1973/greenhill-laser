@@ -48,7 +48,7 @@ and sends signed-out visitors to `/login?next=…`.
 |---|---|
 | Materials | `materials` table (`slug` = editor material id, `settings` = `{cut, score, engrave, image}`); built-ins in `lib/materials.ts` are only a fallback (with a notice) |
 | Designs | Row in `designs` (metadata) + scene JSON in Storage `designs/<uid>/<id>.json` + thumbnail `designs/<uid>/<id>.png`. A local auto-draft in localStorage guards against crashes |
-| Jobs | Job JSON uploaded to Storage `jobs/<uid>/<id>.json` first, then the `jobs` row inserted (status `queued`) |
+| Jobs | Job JSON uploaded to Storage `jobs/<uid>/<id>.json` first, then the `jobs` row inserted (status `queued`). If the student already has an active job with the same name they choose **Replace** (`replace_queued_job()` cancels the old one and the new one takes its place in line) or **keep both** as "Name v2" |
 | Live updates | Realtime on `jobs` and `machines`, with polling fallback |
 
 ## Layout
@@ -76,6 +76,9 @@ Imported files keep their structure: the first Ungroup gives the designer's grou
 layers/blocks, PDF form groups), the next gives single shapes. Compound shapes (a letter and its
 hole; nested DXF loops of one colour) stay together; open lines become their own objects.
 Double-click a group to pick things inside it; Esc or Done leaves.
+
+Steps follow colours, so **Laser step** in the Arrange panel moves the selected lines to another
+step by recolouring them; "New step" picks an unused colour and copies the old step's settings.
 
 Editing: drag/handles, arrow keys (Shift ×10), Shift while rotating snaps 15°, Ctrl+Z / Ctrl+Shift+Z,
 Ctrl+D duplicate, Del delete, Ctrl+A select all, Ctrl+G group, Ctrl+Shift+G ungroup, Ctrl+S save,
