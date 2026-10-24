@@ -38,6 +38,8 @@ export interface QueueJob {
   finishedAt: string | null;
   /** Path in the `job-thumbs` bucket; null for jobs queued before thumbnails existed. */
   thumbnailPath: string | null;
+  /** Place in line (the kiosk can move jobs); separate from when it was sent. */
+  queuePosition: string;
 }
 
 /** A `jobs` row with embedded `owner:profiles(...)` and `material:materials(name)`. */
@@ -54,6 +56,7 @@ export interface JobRow {
   started_at: string | null;
   finished_at: string | null;
   thumbnail_path?: string | null;
+  queue_position?: string | null;
   owner?: { full_name: string | null; email: string } | null;
   material?: { name: string } | null;
 }
@@ -76,6 +79,7 @@ export function jobFromRow(r: JobRow): QueueJob {
     startedAt: r.started_at,
     finishedAt: r.finished_at,
     thumbnailPath: r.thumbnail_path ?? null,
+    queuePosition: r.queue_position ?? r.queued_at,
   };
 }
 
@@ -169,9 +173,11 @@ export function availableAction(job: Pick<QueueJob, "status" | "ownerId" | "stop
   return null;
 }
 
-/** Active jobs, oldest first (the order the laser takes them). */
+/** Active jobs in the order the laser takes them (place in line, which the kiosk can change). */
 export const sortQueue = (jobs: QueueJob[]) =>
-  jobs.filter((j) => ACTIVE_STATUSES.includes(j.status)).sort((a, b) => a.queuedAt.localeCompare(b.queuedAt));
+  jobs
+    .filter((j) => ACTIVE_STATUSES.includes(j.status))
+    .sort((a, b) => Date.parse(a.queuePosition) - Date.parse(b.queuePosition) || a.queuedAt.localeCompare(b.queuedAt));
 
 // ---- machine heartbeat ----------------------------------------------------------------------
 

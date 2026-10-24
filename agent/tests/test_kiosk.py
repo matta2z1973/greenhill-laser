@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import time
 from pathlib import Path
 from typing import Iterator
@@ -315,3 +316,22 @@ def test_archived_job_dropped_on_the_box_is_loaded(rig: Rig) -> None:
     r = rig.client.post(f"/api/requeue/{archived}?load=true", headers=HDR)
     assert r.status_code == 200, r.json()
     assert r.json()["state"]["job"]["id"] == "coaster-2.json"
+
+
+
+def test_queue_can_be_reordered_at_the_kiosk(rig: Rig) -> None:
+    rig.agent.auto_load = False
+    for n, name in enumerate(["a.json", "b.json", "c.json"]):
+        queue(rig, name)
+        t = 1_700_000_000 + n * 60
+        os.utime(rig.folder / name, (t, t))
+    rig.agent.refresh_queue()
+    ids = lambda: [q["id"] for q in rig.client.get("/api/state").json()["queue"]]  # noqa: E731
+    assert ids() == ["a.json", "b.json", "c.json"]
+    assert rig.client.post("/api/reorder/c.json?to=0", headers=HDR).status_code == 200
+    assert ids() == ["c.json", "a.json", "b.json"]
+    assert rig.client.post("/api/reorder/c.json?to=1", headers=HDR).status_code == 200
+    assert ids() == ["a.json", "c.json", "b.json"]
+    assert rig.client.post("/api/reorder/a.json?to=9", headers=HDR).status_code == 200
+    assert ids() == ["c.json", "b.json", "a.json"]
+    assert rig.client.post("/api/reorder/nope.json?to=0", headers=HDR).status_code == 409

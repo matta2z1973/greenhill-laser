@@ -36,6 +36,7 @@ class QueuedJob:
     est_seconds: int | None = None
     material: str | None = None
     note: str | None = None  # e.g. why its last run was stopped
+    position: datetime | None = None  # sort key for the queue; defaults to submitted_at
 
 
 @dataclass(frozen=True)
@@ -111,6 +112,10 @@ class JobSource(ABC):
         """Move an archived job back to the end of the queue; returns its queued id."""
         raise JobSourceError("This job source can't re-queue jobs")
 
+    def set_queue_position(self, job_id: str, position: datetime) -> None:
+        """Move a queued job: the queue runs in ascending position order."""
+        raise JobSourceError("This job source can't reorder the queue")
+
     def list_archive(self, since: datetime | None = None,
                      until: datetime | None = None) -> list[ArchivedJob]:
         """Finished jobs, newest first, optionally within [since, until)."""
@@ -177,7 +182,8 @@ class LocalFolderJobSource(JobSource):
             except (OSError, ValueError):
                 pass  # still listed; claim() reports the problem
             mtime = datetime.fromtimestamp(f.stat().st_mtime, tz=timezone.utc)
-            out.append(QueuedJob(id=f.name, name=name, submitted_at=mtime, note=self.notes.get(f.name)))
+            out.append(QueuedJob(id=f.name, name=name, submitted_at=mtime, note=self.notes.get(f.name),
+                                 position=mtime))
         return out
 
     def claim(self, job_id: str) -> dict[str, Any]:
@@ -284,6 +290,13 @@ class LocalFolderJobSource(JobSource):
         os.utime(dest)  # the queue is ordered by file time: this puts it at the end
         return dest.name
 
+    def set_queue_position(self, job_id: str, position: datetime) -> None:
+        path = self._path(job_id)
+        if not path.exists():
+            raise JobSourceError("That job is no longer in the queue")
+        t = position.timestamp()
+        os.utime(path, (t, t))  # the folder queue is ordered by file time
+
     def thumbnail(self, job_id: str) -> tuple[bytes, str] | None:
         try:
             data = json.loads(self._any_path(job_id).read_text(encoding="utf-8"))
@@ -374,10 +387,10 @@ class SupabaseJobSource(JobSource):
 
     def list_queued(self) -> list[QueuedJob]:
         r = self._request("GET", "/rest/v1/jobs", params={
-            "select": "id,name,queued_at,est_seconds,error,owner:profiles(email,full_name),"
-                      "material:materials(name)",
+            "select": "id,name,queued_at,queue_position,est_seconds,error,"
+                      "owner:profiles(email,full_name),material:materials(name)",
             "machine_id": f"eq.{self.machine_id}", "status": "eq.queued",
-            "order": "queued_at.asc"})
+            "order": "queue_position.asc,queued_at.asc"})
         out = []
         for row in r.json():
             owner = row.get("owner") or {}
@@ -387,7 +400,8 @@ class SupabaseJobSource(JobSource):
                 submitted_by=owner.get("full_name") or owner.get("email"),
                 est_seconds=row.get("est_seconds"),
                 material=(row.get("material") or {}).get("name"),
-                note=row.get("error")))
+                note=row.get("error"),
+                position=datetime.fromisoformat(row["queue_position"]) if row.get("queue_position") else None))
         return out
 
     def claim(self, job_id: str) -> dict[str, Any]:
@@ -442,14 +456,20 @@ class SupabaseJobSource(JobSource):
                          only_status=("loaded", "running", "paused"))
 
     def requeue(self, job_id: str) -> str:
+        now = self._now()
         rows = self._update_job(job_id, {
             "status": "queued", "progress": 0, "stop_requested": False, "error": None,
-            "started_at": None, "finished_at": None, "queued_at": self._now()},
+            "started_at": None, "finished_at": None, "queued_at": now, "queue_position": now},
             only_status=("done", "failed", "canceled"))
         if not rows:
             raise JobSourceError("That job is no longer in the archive")
         self._thumbs.pop(job_id, None)
         return job_id
+
+    def set_queue_position(self, job_id: str, position: datetime) -> None:
+        rows = self._update_job(job_id, {"queue_position": position.isoformat()}, only_status=("queued",))
+        if not rows:
+            raise JobSourceError("That job is no longer in the queue")
 
     def list_archive(self, since: datetime | None = None,
                      until: datetime | None = None) -> list[ArchivedJob]:

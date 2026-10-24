@@ -126,6 +126,10 @@ def create_app(agent: Agent) -> FastAPI:
         except AgentError as e:
             return JSONResponse({"ok": False, "error": str(e)}, status_code=409)
 
+    @app.post("/api/reorder/{job_id}")
+    def reorder(job_id: str, to: int) -> JSONResponse:
+        return act(agent.move_in_queue, job_id, to)
+
     @app.post("/api/requeue/{job_id:path}")
     def requeue(job_id: str, load: bool = False) -> JSONResponse:
         return act(agent.requeue, job_id, load)
@@ -144,7 +148,7 @@ def create_app(agent: Agent) -> FastAPI:
 
     @app.post("/api/refresh")
     def refresh() -> JSONResponse:
-        return act(agent.refresh_queue)
+        return act(agent.manual_refresh)
 
     return app
 

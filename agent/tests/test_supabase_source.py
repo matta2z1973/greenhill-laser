@@ -90,7 +90,8 @@ class FakeSupabase:
         if path == "/rest/v1/jobs":
             rows = [r for r in self.jobs.values() if self._match(r, params)]
             if req.method == "GET":
-                return httpx.Response(200, json=sorted(rows, key=lambda r: r["queued_at"]))
+                field = params.get("order", "queued_at").split(".")[0]
+                return httpx.Response(200, json=sorted(rows, key=lambda r: r.get(field) or r["queued_at"]))
             if req.method == "PATCH":
                 for r in rows:
                     r.update(json.loads(req.content))
@@ -416,3 +417,19 @@ def test_stopped_job_keeps_its_place_with_a_note(fake: FakeSupabase) -> None:
     a = fake.jobs["a"]
     assert (a["status"], a["queued_at"], a["stop_requested"], a["started_at"]) == ("queued", before, False, None)
     assert src.list_queued()[0].note == "Stopped at the laser at 40%."
+
+
+def test_queue_runs_in_queue_position_order_and_can_be_moved(fake: FakeSupabase) -> None:
+    fake.add_job("a")
+    fake.add_job("b")
+    fake.add_job("c")
+    for j in fake.jobs.values():
+        j["queue_position"] = j["queued_at"]
+    src = make_source(fake)
+    assert [q.id for q in src.list_queued()] == ["a", "b", "c"]
+    src.set_queue_position("c", datetime(2026, 10, 23, 9, 0, tzinfo=timezone.utc))
+    assert [q.id for q in src.list_queued()] == ["c", "a", "b"]
+    assert fake.jobs["c"]["queued_at"].startswith("2026-10-23T10:00")  # sent time unchanged
+    fake.jobs["a"]["status"] = "running"
+    with pytest.raises(JobSourceError, match="no longer in the queue"):
+        src.set_queue_position("a", datetime(2026, 1, 1, tzinfo=timezone.utc))

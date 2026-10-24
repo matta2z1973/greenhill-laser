@@ -11,7 +11,7 @@ import logging
 import threading
 import time
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
 from .compiler import CompiledJob, JobValidationError, compile_job, estimate, format_duration
@@ -417,6 +417,42 @@ class Agent:
                 self._finish_stopped("Stopped at the laser", self.machine.status().progress)
             else:
                 self.machine.stop()
+
+    def manual_refresh(self) -> None:
+        """Refresh button: fetch the queue now and say so (the kiosk shows the agent's message)."""
+        self.refresh_queue()
+        with self.lock:
+            n = len(self._queue_cache)
+            self.state.message = f"Queue refreshed: {n} waiting" if n != 1 else "Queue refreshed: 1 waiting"
+            self.state.message_is_error = False
+
+    def move_in_queue(self, job_id: str, to: int) -> None:
+        """Move a queued job to position `to` (0 = next up). Its new sort key sits between its
+        new neighbours, so nothing else in the queue changes."""
+        try:
+            queued = self.source.list_queued()
+        except JobSourceError as e:
+            raise AgentError(str(e)) from e
+        job = next((q for q in queued if q.id == job_id), None)
+        if job is None:
+            raise AgentError("That job is no longer in the queue")
+        rest = [q for q in queued if q.id != job_id]
+        to = max(0, min(int(to), len(rest)))
+        key = lambda q: q.position or q.submitted_at or datetime.now(timezone.utc)  # noqa: E731
+        if not rest:
+            return
+        if to == 0:
+            pos = key(rest[0]) - timedelta(seconds=1)
+        elif to == len(rest):
+            pos = key(rest[-1]) + timedelta(seconds=1)
+        else:
+            a, b = key(rest[to - 1]), key(rest[to])
+            pos = a + (b - a) / 2
+        try:
+            self.source.set_queue_position(job_id, pos)
+        except JobSourceError as e:
+            raise AgentError(str(e)) from e
+        self.refresh_queue()
 
     def requeue(self, job_id: str, load: bool = False) -> None:
         """Put an archived job back at the end of the queue (and optionally load it)."""

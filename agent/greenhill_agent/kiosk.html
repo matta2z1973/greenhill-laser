@@ -58,6 +58,7 @@
   /* tiles */
   .tiles { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
   .wrap { position: relative; border-radius: 12px; overflow: hidden; }
+  .wrap.lifting .del { visibility: hidden; }  /* dragging: don't show red through the faded tile */
   .wrap .del { position: absolute; right: 0; top: 0; bottom: 0; width: 110px; background: var(--stop); border-radius: 0; font-weight: 800; }
   .tile { position: relative; display: flex; gap: 14px; align-items: center; padding: 10px 14px; background: var(--tile);
           border-radius: 12px; touch-action: pan-y; user-select: none; transition: transform .18s ease; }
@@ -77,6 +78,7 @@
   .note { color: #ffe08a; font-size: 15px; }
   #queue-panel { transition: background .15s, box-shadow .15s; }
   #queue-panel.over { background: rgba(31,157,85,.14); box-shadow: inset 0 0 0 4px var(--go-hi); }
+  #slot { position: fixed; z-index: 40; height: 6px; border-radius: 3px; background: var(--go-hi); pointer-events: none; box-shadow: 0 0 12px rgba(38,192,106,.8); }
 
   /* archive filters */
   .filters { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
@@ -135,7 +137,7 @@
     <section class="panel" id="queue-panel">
       <div class="row"><h2>Queue</h2><button class="small" id="refresh">Refresh</button></div>
       <ol id="queue" class="tiles"></ol>
-      <p class="hint">Drag a job into the green box to get it ready, then press START. Swipe a job left to delete it.</p>
+      <p class="hint">Drag a job into the green box to get it ready, then press START. Drag up or down to change the order. Swipe a job left to delete it.</p>
     </section>
 
     <section class="panel">
@@ -192,6 +194,7 @@
   <p class="muted" id="keyhint"></p>
 </main>
 <div id="pop" hidden><img alt=""></div>
+<div id="slot" hidden></div>
 <script>
 "use strict";
 let state = null;
@@ -268,7 +271,8 @@ function render(s) {
   document.getElementById("home").disabled = running || !m.connected;
   if (s.message) showMsg(s.message, s.message_is_error);
 
-  if (!gesture) { renderDrop(s); renderQueue(s); }
+  if (!gesture) renderDrop(s);
+  if (!gesture && !(openTile && openTile.closest("#queue"))) renderQueue(s);
   renderMove(s);
   document.getElementById("keyhint").textContent =
     "Start key: " + s.start_keys.join(" or ") + " (this page must be focused).";
@@ -397,11 +401,27 @@ function over(id, x, y) {
   return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
 }
 const idle = () => state && state.run_state === "idle";
-/** Where a dragged tile would land: "box" (load it), "queue" (archive tile: run again) or null. */
+/** Where a dragged tile would land: "box" (load it), "queue" (archive tile: run again),
+ *  "reorder" (queue tile moved within the queue) or null. */
 function dropTarget(g, x, y) {
   if (idle() && over("drop", x, y)) return "box";
-  if (g.kind === "archive" && over("queue-panel", x, y)) return "queue";
+  if (over("queue-panel", x, y)) return g.kind === "archive" ? "queue" : "reorder";
   return null;
+}
+
+/** Index the dragged queue tile would take, from the pointer's height over the other tiles. */
+function queueSlot(g, y) {
+  const others = [...document.querySelectorAll("#queue .tile")].filter(t => t !== g.tile);
+  let i = 0;
+  for (const t of others) { const r = t.getBoundingClientRect(); if (y > r.top + r.height / 2) i++; }
+  const slot = document.getElementById("slot");
+  const list = document.getElementById("queue").getBoundingClientRect();
+  let lineY;
+  if (!others.length) lineY = list.top;
+  else if (i < others.length) lineY = others[i].getBoundingClientRect().top - 5;
+  else lineY = others[others.length - 1].getBoundingClientRect().bottom + 2;
+  Object.assign(slot.style, { left: list.left + "px", width: list.width + "px", top: lineY + "px" });
+  return i;
 }
 
 document.addEventListener("pointermove", (e) => {
@@ -411,8 +431,7 @@ document.addEventListener("pointermove", (e) => {
   if (!g.mode) {
     if (Math.hypot(dx, dy) < 8) return;
     if (Math.abs(dx) > Math.abs(dy) && (dx < 0 || g.base)) g.mode = "swipe";
-    else if (g.kind === "archive" || idle()) g.mode = "drag";
-    else { gesture = null; return; }
+    else g.mode = "drag";  // reordering works mid-cut too; only the box needs the machine idle
     closeOpen(g.tile);
     hidePop();
     g.tile.classList.add("dragging");
@@ -424,6 +443,7 @@ document.addEventListener("pointermove", (e) => {
       g.offset = [e.clientX - r.left, e.clientY - r.top];
       document.body.appendChild(g.ghost);
       g.tile.style.opacity = ".35";
+      g.tile.parentElement.classList.add("lifting");
     }
   }
   e.preventDefault();
@@ -435,6 +455,9 @@ document.addEventListener("pointermove", (e) => {
     const t = dropTarget(g, e.clientX, e.clientY);
     document.getElementById("drop").classList.toggle("over", t === "box");
     document.getElementById("queue-panel").classList.toggle("over", t === "queue");
+    const slot = document.getElementById("slot");
+    slot.hidden = t !== "reorder";
+    if (t === "reorder") g.slot = queueSlot(g, e.clientY);
   }
 }, { passive: false });
 
@@ -450,10 +473,19 @@ function endGesture(e, cancel) {
   } else if (g.mode === "drag") {
     g.ghost.remove();
     g.tile.style.opacity = "";
+    g.tile.parentElement.classList.remove("lifting");
     document.getElementById("drop").classList.remove("over");
     document.getElementById("queue-panel").classList.remove("over");
+    document.getElementById("slot").hidden = true;
     const t = cancel ? null : dropTarget(g, e.clientX, e.clientY);
-    if (t) {
+    if (t === "reorder") {
+      const from = state.queue.findIndex(q => q.id === g.id);
+      if (g.slot !== undefined && g.slot !== from) {
+        queueKey = "";
+        post(`/api/reorder/${encodeURIComponent(g.id)}?to=${g.slot}`);
+        return;
+      }
+    } else if (t) {
       dropKey = ""; queueKey = ""; archiveKey = "";
       const url = g.kind === "queue" ? "/api/load/" + encodeURIComponent(g.id)
         : "/api/requeue/" + encodeURIComponent(g.id) + (t === "box" ? "?load=true" : "");
@@ -461,7 +493,9 @@ function endGesture(e, cancel) {
       return;
     }
   }
-  if (state) { queueKey = ""; dropKey = ""; render(state); }
+  // a drag dimmed the tile and paused redraws: catch up. (Not after a swipe: that would
+  // redraw the queue and snap the opened tile shut before Delete can be tapped.)
+  if (g.mode === "drag" && state) { queueKey = ""; dropKey = ""; render(state); }
 }
 document.addEventListener("pointerup", (e) => endGesture(e, false));
 document.addEventListener("pointercancel", (e) => endGesture(e, true));
@@ -608,7 +642,14 @@ bind("pause", () => post(state && state.run_state === "paused" ? "/api/resume" :
 bind("stop", () => post("/api/stop"));
 bind("stop2", () => post("/api/stop"));
 bind("home", () => post("/api/home"));
-bind("refresh", () => { queueKey = ""; archiveKey = ""; post("/api/refresh"); loadArchive(); });
+bind("refresh", async () => {
+  const btn = document.getElementById("refresh");
+  btn.disabled = true; btn.textContent = "Refreshing…";
+  queueKey = ""; archiveKey = "";
+  await post("/api/refresh");
+  await loadArchive();
+  btn.disabled = false; btn.textContent = "Refresh";
+});
 
 // USB arcade button = keyboard key. Swallow it on keydown *and* keyup (capture
 // phase) so it can never also activate a focused button such as Stop or Unload.

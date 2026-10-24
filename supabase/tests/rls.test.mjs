@@ -100,3 +100,17 @@ await as(stu2); const tv = (await db.query(`select count(*)::int c from storage.
 tv === 1 ? ok('everyone signed in sees job thumbnails') : bad('thumb visibility ' + tv)
 const jv = (await db.query(`select count(*)::int c from storage.objects where bucket_id='jobs'`)).rows[0].c
 jv === 0 ? ok('job files stay private') : bad('job file leak ' + jv)
+// queue order: queue_position follows queued_at for new jobs; only machine/teachers move it
+await as(stu)
+const q1 = (await db.query(`insert into public.jobs (name, job_path, queue_position) values ('q1', 'x', '2000-01-01') returning id, queued_at, queue_position`)).rows[0]
+q1.queue_position.getTime() === q1.queued_at.getTime() ? ok('new job joins the end of the line') : bad('queue_position ' + q1.queue_position)
+const moved = (await db.query(`update public.jobs set queue_position = '2000-01-01' where id = '${q1.id}'`)).affectedRows
+moved === 0 ? ok('student cannot reorder the queue') : bad('student reordered')
+await as(mac)
+const mm = (await db.query(`update public.jobs set queue_position = '2000-01-01' where id = '${q1.id}'`)).affectedRows
+mm === 1 ? ok('kiosk reorders the queue') : bad('machine reorder ' + mm)
+await as(stu)
+const q2 = (await db.query(`insert into public.jobs (name, job_path) values ('q1', 'y') returning id`)).rows[0].id
+await db.query(`select public.replace_queued_job('${q1.id}', '${q2}')`)
+const rq = (await db.query(`select queue_position from public.jobs where id = '${q2}'`)).rows[0]
+rq.queue_position.getUTCFullYear() === 2000 ? ok('replacement keeps the moved place in line') : bad('replace position ' + rq.queue_position)

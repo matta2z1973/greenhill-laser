@@ -75,7 +75,8 @@ status, the loaded job (passes, estimated time, area) and the queue, with big **
 
 - **Jobs tab:** queued jobs are tiles in queue order. Drag the one you want into the green
   box (or start with `--auto-load` to load the oldest automatically); START lights up when the
-  job and machine are ready. Hover a thumbnail for a big preview. Swipe a tile left to delete it
+  job and machine are ready. Drag a tile up or down to change the order (it moves the job's
+  place in line, not its "sent at" time). Hover a thumbnail for a big preview. Swipe a tile left to delete it
   (queue or archive; never a running job). Finished jobs move to the archive, filterable by
   last day, 2 days, week, month or a date; drag an archived job back into the queue (end of
   the line) or straight into the green box to run it again. Each job shows who sent it (name, or email if the

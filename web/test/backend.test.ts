@@ -138,10 +138,13 @@ describe("jobs", () => {
     expect(all).not.toContain("start");
   });
 
-  it("orders the queue oldest first and drops finished jobs", () => {
-    const j = (id: string, at: string, status: QueueJob["status"]) => ({ ...jobFromRow(base), id, queuedAt: at, status });
+  it("orders the queue by place in line and drops finished jobs", () => {
+    const j = (id: string, at: string, status: QueueJob["status"], pos = at) => ({ ...jobFromRow(base), id, queuedAt: at, queuePosition: pos, status });
     const q = sortQueue([j("b", "2026-10-23T11:00:00Z", "queued"), j("x", "2026-10-23T09:00:00Z", "done"), j("a", "2026-10-23T10:00:00Z", "loaded")]);
     expect(q.map((x) => x.id)).toEqual(["a", "b"]);
+    // moved to the front at the kiosk: sent last, runs first
+    const moved = sortQueue([j("a", "2026-10-23T10:00:00Z", "queued"), j("c", "2026-10-23T12:00:00Z", "queued", "2026-10-23T09:59:59Z")]);
+    expect(moved.map((x) => x.id)).toEqual(["c", "a"]);
   });
 });
 
@@ -208,7 +211,7 @@ describe("sign-in helpers", () => {
 
 describe("queueing the same design again", () => {
   const job = (id: string, name: string, status: QueueJob["status"], ownerId = UID, queuedAt = "2026-10-24T10:00:00Z"): QueueJob => ({
-    id, name, ownerId, status, queuedAt, ownerName: null, ownerEmail: null, materialName: null, estSeconds: null, progress: 0, stopRequested: false, error: null, startedAt: null, finishedAt: null, thumbnailPath: null,
+    id, name, ownerId, status, queuedAt, ownerName: null, ownerEmail: null, materialName: null, estSeconds: null, progress: 0, stopRequested: false, error: null, startedAt: null, finishedAt: null, thumbnailPath: null, queuePosition: queuedAt,
   });
 
   it("finds the student's own waiting copy by name, ignoring case and other people", () => {

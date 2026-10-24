@@ -50,7 +50,7 @@ export interface DuplicateJob {
 }
 
 const JOB_COLUMNS =
-  "id, name, owner_id, est_seconds, status, progress, stop_requested, error, queued_at, started_at, finished_at, thumbnail_path, job_path, owner:profiles(full_name, email), material:materials(name)";
+  "id, name, owner_id, est_seconds, status, progress, stop_requested, error, queued_at, started_at, finished_at, thumbnail_path, job_path, queue_position, owner:profiles(full_name, email), material:materials(name)";
 const THUMBS = "job-thumbs";
 export const MACHINE_ID = "lasersaur";
 
@@ -109,7 +109,7 @@ export async function listQueue(): Promise<QueueJob[]> {
     .select(JOB_COLUMNS)
     .eq("machine_id", MACHINE_ID)
     .in("status", ACTIVE_STATUSES)
-    .order("queued_at", { ascending: true });
+    .order("queue_position", { ascending: true });
   if (error) throw new Error(friendlyQueueError(error.message, "The queue couldn't be loaded."));
   return (data as unknown as JobRow[]).map(jobFromRow);
 }
