@@ -66,7 +66,7 @@ def test_default_profile_matches_old_config_defaults() -> None:
     assert prof.seekrate == 6000 and prof.pxsize == 0.4
     assert prof.fill_leadin == 10 and prof.raster_leadin == 20
     assert prof.baudrate == 57600 and prof.raster_bidir_offset_mm == 0
-    assert prof.kiosk.host == "127.0.0.1" and "Space" in prof.kiosk.start_keys
+    assert prof.kiosk.host == "127.0.0.1" and prof.kiosk.start_keys == []
     assert prof.to_dict() == MachineProfile(name=prof.name).to_dict()
 
 

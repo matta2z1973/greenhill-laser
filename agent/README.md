@@ -46,7 +46,7 @@ git-ignored and layered on top of the defaults; start from `profile.local.exampl
 | `web_url` | `https://greenhill-laser.vercel.app` | The web app, for **Edit this job**. |
 | `firmware_pin` | unset | Teacher PIN for the kiosk's firmware update. **Only in `profile.local.json`.** Unset = firmware updates disabled. |
 | `kiosk.port` | 8765 | Kiosk is always on 127.0.0.1. |
-| `kiosk.start_keys` | `["Space", "F13"]` | `KeyboardEvent.code` values that press Start. |
+| `kiosk.start_keys` | `[]` | `KeyboardEvent.code` values that press Start. Off by default: Start is the on-screen button only. Set `["F13"]` for a USB arcade button. |
 | `job_source.type` | `folder` | `folder` (a USB stick / shared-drive folder) or `supabase` (the web app's queue). |
 | `job_source.folder` | `jobs` | Folder of `*.json` jobs. Relative paths are relative to `agent/`. |
 | `job_source.supabase_url`, `supabase_anon_key`, `machine_email`, `machine_password` | — | Web queue connection. **Only in `profile.local.json`**, never committed. The machine account is a normal sign-in whose role a teacher sets to `machine`. |
@@ -163,8 +163,9 @@ status, the loaded job (passes, estimated time, area) and the queue, with big **
   door is closed, the chiller is on and there is no error, and (for a job that was moved to
   fit) after a Trace boundary. After a Stop it clears the stop state by itself. After a
   limit switch use **Recover**, after a firmware error **Home**.
-- **USB arcade button:** configure it to send one of `start_keys` (F13 is ideal because no
-  normal keyboard has it). The kiosk page must have focus. Key repeat is ignored and presses
+- **No keyboard Start by default:** Start is the on-screen button only. For a USB arcade
+  button, program it to send F13 and set `"kiosk": {"start_keys": ["F13"]}` in
+  `profile.local.json`. The kiosk page must have focus; key repeat is ignored and presses
   are debounced.
 - **Move head tab:** the loaded job is drawn where it will cut (Hide cut / Show cut). Click the bed map to send the head there, or jog with the arrow pad / arrow
   keys (1, 10 or 50 mm). Moves run at `seekrate` with the laser at 0 %, are clamped to the bed,

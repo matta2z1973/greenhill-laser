@@ -335,8 +335,8 @@ function render(s) {
   }
   if (!gesture && !(openTile && openTile.closest("#queue"))) renderQueue(s);
   renderMove(s);
-  document.getElementById("keyhint").textContent =
-    "Start key: " + s.start_keys.join(" or ") + " (this page must be focused).";
+  document.getElementById("keyhint").textContent = s.start_keys.length
+    ? "Start key: " + s.start_keys.join(" or ") + " (this page must be focused)." : "";
 }
 
 function renderDrop(s) {

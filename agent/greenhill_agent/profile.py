@@ -22,7 +22,9 @@ class KioskConfig:
     host: str = "127.0.0.1"
     port: int = 8765
     # KeyboardEvent.code values that act as Start (USB arcade button = a keyboard key).
-    start_keys: list[str] = field(default_factory=lambda: ["Space", "F13"])
+    # Off by default (teacher's choice): Start is the on-screen button only. Set e.g. ["F13"]
+    # in profile.local.json for a USB arcade button that sends that key.
+    start_keys: list[str] = field(default_factory=list)
 
 
 @dataclass

@@ -68,7 +68,7 @@ def test_page_and_state(rig: Rig) -> None:
     s = rig.client.get("/api/state").json()
     assert s["machine"]["connected"] and s["job"] is None
     assert s["start_blockers"] == ["No job loaded"]
-    assert s["start_keys"] == ["Space", "F13"]
+    assert s["start_keys"] == []
 
 
 def test_start_requires_loaded_job(rig: Rig) -> None:

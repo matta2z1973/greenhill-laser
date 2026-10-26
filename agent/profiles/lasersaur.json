@@ -14,7 +14,7 @@
   "kiosk": {
     "host": "127.0.0.1",
     "port": 8765,
-    "start_keys": ["Space", "F13"]
+    "start_keys": []
   },
   "job_source": {
     "type": "folder",

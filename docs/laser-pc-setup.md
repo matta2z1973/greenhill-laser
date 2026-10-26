@@ -84,8 +84,9 @@ Only one program can talk to the Lasersaur at a time.
 
 - **Power settings:** set the PC to never sleep while plugged in (Settings → System →
   Power), or the queue stops being picked up.
-- **USB Start button (optional):** program it to send the **F13** key (or Space). It only
-  works while the kiosk page is the active window.
+- **USB Start button (optional):** keyboard Start is off by default. To use an arcade
+  button, program it to send **F13** and add `"kiosk": {"start_keys": ["F13"]}` to
+  `profile.local.json`. It only works while the kiosk page is the active window.
 - The agent starts at login and restarts itself if it ever exits. Log:
   `C:\GreenhillLaser\agent\logs\agent.log`.
 
