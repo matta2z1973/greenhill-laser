@@ -34,11 +34,16 @@ git-ignored and layered on top of the defaults; start from `profile.local.exampl
 |---------|---------|-------|
 | `serial_port` | `""` | `""` = auto-detect (looks for the firmware's hello). Find it with `list-ports`. |
 | `baudrate` | 57600 | Must match the firmware. |
-| `bed_width`, `bed_height` | 1220, 610 | mm. Jobs with geometry outside are rejected. |
+| `bed_width`, `bed_height` | 1220, 610 | mm. The nominal bed, used until **Initialize bed** has measured the real one (see below). |
 | `seekrate` | 6000 | mm/min for travel moves. |
 | `pxsize` | 0.4 | mm, used for the pixel-width header of vector passes. |
 | `fill_leadin` / `raster_leadin` | 10 / 20 | mm run-up so the head is at speed when the laser fires. |
 | `raster_bidir_offset_mm` | 0 | Shifts right-to-left rows (image and fill) in x, + = right. See below. |
+| `raster_bidir_offset_y_mm` | 0 | The same for vertical rasters: shifts bottom-to-top lines in y, + = down. |
+| `x_steps_per_mm`, `y_steps_per_mm` | 88.889, 90.909 | Firmware steps/mm (`config.driveboard*.h`), for vertical image rasters (below). |
+| `bed_init_fast_fraction`, `bed_init_creep_fraction` | 0.8, 0.1 | Initialize bed: travel at seekrate to 80 % of the bed, then creep at 10 % of seekrate to the switch. |
+| `bed_init_overrun_mm`, `bed_margin_mm` | 100, 2 | How far past the nominal bed to search for X2/Y2; how much to keep clear of them. |
+| `web_url` | `https://greenhill-laser.vercel.app` | The web app, for **Edit this job**. |
 | `kiosk.port` | 8765 | Kiosk is always on 127.0.0.1. |
 | `kiosk.start_keys` | `["Space", "F13"]` | `KeyboardEvent.code` values that press Start. |
 | `job_source.type` | `folder` | `folder` (a USB stick / shared-drive folder) or `supabase` (the web app's queue). |
@@ -52,6 +57,67 @@ queued job atomically, downloads it, and publishes live progress and machine sta
 on the web can **cancel** a waiting job (it is dropped from the kiosk, and Start re-checks just
 before running) or **stop** a running one; they can never start one. If the internet drops,
 running jobs carry on and finish normally; queue updates are retried on the next poll.
+
+### Initialize bed (measured bed size)
+
+The firmware has no soft limits; the nominal 1220 × 610 mm is only roughly where the far
+limit switches are. **Initialize bed** (Move head tab, with a confirm) homes, then for X and
+then Y: travels at seekrate to `bed_init_fast_fraction` of the nominal size, creeps at
+`bed_init_creep_fraction` × seekrate until the X2/Y2 switch trips, reads the position, clears
+the stop and homes (the firmware's homing cycle backs off a pressed switch). The travel minus
+`bed_margin_mm` is saved in **`calibration.local.json`** (git-ignored; `--simulate` uses
+`calibration.simulated.local.json`) and sent to the web app (`machines.bed_width_mm` etc.).
+From then on it is the bed everywhere: validation, the fit check, jog/move clamping (soft
+limits, so the switches are rarely hit) and the bed map. The kiosk shows the size and date.
+If a switch trips during the fast part, the bed is smaller than the settings say: the kiosk
+says so, the head is recovered, and nothing is saved. Stop aborts it.
+
+### Fit check, Trace boundary
+
+When a job is loaded, its laser bounds (lines, fills, image rectangles; not lead-ins) are
+checked against the bed. If it sticks out but would fit, the whole job is shifted by the
+smallest amount, the kiosk explains it ("This job went 12 mm past the right edge, so it was
+moved 12 mm left to fit. It's OK to cut, but please fix the file."), and Start stays blocked
+until a **Trace boundary** has run. Too big for the bed: Start is blocked with a plain
+message (use **Edit this job**). Raster lead-ins outside the bed are clamped, as before.
+
+**Trace boundary** (under Unload) moves the head around the job's laser bounds at seekrate
+with intensity 0 on every move, like the old app's boundary button. It needs the machine
+homed since it connected, no error, and nothing running.
+
+### Limit switches
+
+A limit hit during a jog/move/trace (or while idle) shows which switch ("Hit the right-hand X
+limit") and recovers automatically: clear the stop, then home, because today's firmware stops
+on any pressed switch whatever the direction, and only its homing cycle can move off one. A
+switch already pressed when the agent connects is never moved automatically: the kiosk shows
+**Recover from limit switch**. During a job the job fails (as before) with the same message
+and the one-tap Recover button. Recovery is `Machine.recover_from_limit()`: once the firmware
+gets direction-aware limits (planned; it must report version ≥ 26.00,
+`BACKOFF_MIN_FIRMWARE` in `driveboard/driver.py`), it instead steps 1 mm at a time away from
+the switch until it releases and keeps the position. The simulator models both
+(`SimulatedDriveboard(direction_aware_limits=True, version=26.0)`).
+
+### Edit this job (web queue only)
+
+**Edit this job** (loaded job and queue tiles) opens `{web_url}/edit?job=<id>&from=kiosk` in
+the kiosk window itself (kiosk-mode Edge may block popups). After saving, the website comes
+back to `http://127.0.0.1:<port>/?load=<new job id>`, and the kiosk loads that job if it is
+queued and drops the parameter. The original becomes canceled ("Replaced by an edited copy")
+and is dropped from the kiosk like any web cancel. Job notes (`jobs.note`, e.g. "Edited at
+the laser") show on tiles and on the loaded job.
+
+### Raster options
+
+`engrave-fill` and `engrave-image` passes may set `direction` (`"horizontal"`, default, or
+`"vertical"`) and `bidirectional` (`true`, default, or `false`); without them the output is
+byte-identical to before. One-direction runs every line left→right (or top→bottom) with a
+laser-off return. Vertical rasters run along y, stepping across x: images column by column,
+fills with vertical scanlines, lead-ins along y clamped to the bed, and
+`raster_bidir_offset_y_mm` for bottom-to-top lines. The firmware converts raster pixel width
+to steps with the **X** steps/mm even on Y lines (`planner.c`), so vertical image passes send
+pixel width × y/x. That value is rounded to the protocol's 0.001 mm, so the image is resampled
+to the pixel length that really burns (within 0.6 % of `pxsize/2`), keeping its overall size.
 
 ### Calibrating `raster_bidir_offset_mm`
 
@@ -82,8 +148,9 @@ status, the loaded job (passes, estimated time, area) and the queue, with big **
   the line) or straight into the green box to run it again. Each job shows who sent it (name, or email if the
   profile has no name). Loading only compiles; it never moves the machine.
 - **Start** works only when a job is loaded, the machine is connected, idle and ready, the
-  door is closed, the chiller is on and there is no error. After a Stop it clears the stop
-  state by itself. After a limit or firmware error you need **Home** first.
+  door is closed, the chiller is on and there is no error, and (for a job that was moved to
+  fit) after a Trace boundary. After a Stop it clears the stop state by itself. After a
+  limit switch use **Recover**, after a firmware error **Home**.
 - **USB arcade button:** configure it to send one of `start_keys` (F13 is ideal because no
   normal keyboard has it). The kiosk page must have focus. Key repeat is ignored and presses
   are debounced.
@@ -125,7 +192,9 @@ acceleration, so real runs take longer), laser and motion bounds, and any warnin
 | `driveboard/simulator.py` | In-memory firmware for tests and `--simulate`. |
 | `transport.py` | pyserial wrapper behind a small interface, so tests never open a port. |
 | `jobsource.py` | `JobSource` interface, `LocalFolderJobSource`, `SupabaseJobSource` (web queue). |
-| `agent.py` | Loads, starts and monitors jobs, and reports progress. |
+| `agent.py` | Loads, starts and monitors jobs, and reports progress; trace, Initialize bed, limit recovery. |
+| `fit.py` | Fit check: shift a job that sticks out of the bed, or flag it as too big. |
+| `calibration.py` | The measured bed (`calibration.local.json`). |
 | `kiosk.py`, `kiosk.html` | FastAPI app and page. Loopback only, needs the kiosk header (blocks cross-site POSTs) and a loopback Host (blocks DNS rebinding). |
 
 ## Changes from the old driveboardapp

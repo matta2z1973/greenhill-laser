@@ -59,7 +59,13 @@ def cmd_run(args: argparse.Namespace) -> int:
         profile.serial_port = args.port
     machine = build_machine(profile, args.simulate)
     source = build_source(profile)
-    agent = Agent(machine, source, profile, auto_load=args.auto_load)
+    from .calibration import CALIBRATION_FILE, CalibrationStore
+
+    # a simulated bed must never overwrite the real machine's measurement
+    cal_file = (CALIBRATION_FILE.with_name("calibration.simulated.local.json") if args.simulate
+                else CALIBRATION_FILE)
+    agent = Agent(machine, source, profile, auto_load=args.auto_load,
+                  calibration=CalibrationStore(cal_file))
     agent.tick()  # first connection attempt before the page comes up
     agent.refresh_queue()
     agent.start_background()

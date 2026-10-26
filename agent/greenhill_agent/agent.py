@@ -7,20 +7,26 @@ Everything else here (polling, loading, progress) never moves the machine.
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
+from urllib.parse import quote
 
+from .calibration import BedCalibration, CalibrationStore
 from .compiler import CompiledJob, JobValidationError, compile_job, estimate, format_duration
-from .driveboard.protocol import STOP_MESSAGES
+from .driveboard.protocol import LIMIT_STOP_KEYS, STOP_MESSAGES
+from .fit import fit_to_bed, shift_job
 from .jobsource import JobSource, JobSourceError, RemoteFlags
-from .preview import bed_svg, thumbnail_svg
-from .machine import Machine
+from .preview import bed_svg, job_bounds, thumbnail_svg
+from .machine import Machine, MachineStatus, limit_names
 from .ops import Absolute, Move, SetFeedrate, SetIntensity
 from .profile import MachineProfile
+
+REPLACED_NOTE = "Replaced by an edited copy"  # set by public.staff_replace_job
 
 log = logging.getLogger(__name__)
 
@@ -29,12 +35,27 @@ class AgentError(Exception):
     """An operator action was refused; the message is shown on the kiosk."""
 
 
+class _InitAborted(Exception):
+    """Stop was pressed during Initialize bed."""
+
+
 @dataclass
 class LoadedJob:
     id: str
     compiled: CompiledJob
     summary: dict[str, Any]
-    job: dict[str, Any] = field(default_factory=dict)  # the greenhill-job, for the bed preview
+    job: dict[str, Any] = field(default_factory=dict)  # the greenhill-job as compiled (maybe shifted)
+    original: dict[str, Any] = field(default_factory=dict)  # as received, to refit after Initialize bed
+    traced: bool = False  # a Trace boundary finished since it was loaded (or last refit)
+
+    @property
+    def needs_trace(self) -> bool:
+        """Moved to fit the bed: the student must check it is still on the material."""
+        return bool(self.summary.get("fit_warning")) and not self.traced
+
+    @property
+    def too_big(self) -> str | None:
+        return self.summary.get("too_big")
 
 
 @dataclass
@@ -43,6 +64,7 @@ class AgentState:
     run_state: str = "idle"  # idle | running | paused
     message: str = ""  # last notable event, shown on the kiosk
     message_is_error: bool = False
+    message_is_warning: bool = False
     failed_loads: dict[str, str] = field(default_factory=dict)  # job id -> reason
 
 
@@ -68,12 +90,27 @@ def summarize(compiled: CompiledJob) -> dict[str, Any]:
 
 class Agent:
     def __init__(self, machine: Machine, source: JobSource, profile: MachineProfile, *,
-                 auto_load: bool = True, clock: Callable[[], float] = time.monotonic) -> None:
+                 auto_load: bool = True, clock: Callable[[], float] = time.monotonic,
+                 calibration: CalibrationStore | None = None, init_poll: float = 0.05) -> None:
         self.machine = machine
         self.source = source
         self.profile = profile
         self.auto_load = auto_load
         self._clock = clock
+        # no store given: in memory only, so tests never touch agent/calibration.local.json
+        self.calibration = calibration if calibration is not None else CalibrationStore(None)
+        self._init_poll = init_poll
+        # head moves that aren't jobs: "home", "recover", "trace", "calibrate" (or None)
+        self._activity: str | None = None
+        self._activity_job: str | None = None  # loaded job a trace was for
+        self._recover_names = ""
+        self._homed = False  # the firmware forgets its position on every (re)connect
+        self._was_connected = False
+        self._seen_clean = False  # saw a full status frame with no limit pressed since connect
+        self._limit_active = False  # a limit flag is up and has been dealt with
+        self._last_motion: str | None = None  # "job" or "manual": what was moving last
+        self._abort_init = threading.Event()
+        self._bed_thread: threading.Thread | None = None
         self.lock = threading.RLock()
         self.state = AgentState()
         self._queue_cache: list[dict[str, Any]] = []
@@ -112,13 +149,92 @@ class Agent:
             self._stop_event.wait(0.2)
 
     def tick(self) -> None:
-        """Watch the running job, reconnect the machine, auto-load the next job."""
+        """Watch the running job and head moves, handle limit hits, reconnect the machine."""
         with self.lock:
             st = self.machine.status()
-            if not st.connected and self.state.run_state == "idle":
+            if st.connected != self._was_connected:
+                self._was_connected = st.connected
+                self._homed = self._seen_clean = self._limit_active = False
+                if self._activity in ("home", "recover", "trace"):
+                    self._activity = None
+            if not st.connected and self.state.run_state == "idle" and self._activity != "calibrate":
                 self._try_reconnect()
             if self.state.run_state in ("running", "paused"):
                 self._watch_running(st)
+            elif self._activity != "calibrate":  # the bed-init thread handles its own moves
+                self._watch_activity(st)
+                self._watch_limits(st)
+
+    def _say(self, msg: str, kind: str = "info") -> None:
+        self.state.message = msg
+        self.state.message_is_error = kind == "error"
+        self.state.message_is_warning = kind == "warning"
+
+    def _watch_activity(self, st: MachineStatus) -> None:
+        act = self._activity
+        if act not in ("home", "recover", "trace") or not self.machine.job_finished():
+            return
+        self._activity = None
+        if act == "trace":
+            loaded = self.state.loaded
+            if not st.stops and loaded is not None and loaded.id == self._activity_job:
+                loaded.traced = True
+                self._say("Traced the outline. Check your material is under all of it, then press START.")
+            return  # a limit hit on the way is handled by _watch_limits
+        limits = st.stops & LIMIT_STOP_KEYS
+        if limits:
+            # homing ran but a switch is still reported: don't loop on automatic recovery
+            self._limit_active = True
+            self._say(f"Still on {limit_names(limits)} after trying to get off it. Check the "
+                      "switch, then press Home.", "error")
+            return
+        if st.stops:
+            reasons = ", ".join(STOP_MESSAGES.get(k, k) for k in sorted(st.stops))
+            self._say(f"Homing stopped: {reasons}", "error")
+            return
+        how = self.machine.last_recovery if act == "recover" else "homing"
+        if how == "homing":
+            self._homed = True
+        if act == "recover":
+            where = "moved back off the switch" if how == "backoff" else "went home to get off the switch"
+            self._say(f"Hit {self._recover_names}. The head {where} and the machine is ready "
+                      "again. You can carry on.", "warning")
+        else:
+            self._say("Homed. The machine is ready.")
+
+    def _watch_limits(self, st: MachineStatus) -> None:
+        """A limit switch while idle or after a jog/move/trace: say which one, then recover
+        automatically. After a job hit one, the job has failed and the kiosk offers Recover."""
+        if not st.connected or self._activity is not None:
+            return
+        limits = st.stops & LIMIT_STOP_KEYS
+        if not limits:
+            self._limit_active = False
+            if st.firmware_version is not None:  # a real status frame, not the post-connect blank
+                self._seen_clean = True
+            return
+        if self._limit_active:
+            return
+        self._limit_active = True
+        names = limit_names(limits)
+        if not self._seen_clean:
+            # pressed since power-on or connect: never move the head without someone asking
+            self._say(f"The machine is sitting on {names}. Press Recover to get it off the "
+                      "switch.", "warning")
+        elif self._last_motion == "job":
+            pass  # _watch_running already failed the job and said which switch
+        else:
+            self._start_recovery(limits)
+
+    def _start_recovery(self, limits: frozenset[str]) -> None:
+        self._recover_names = limit_names(limits)
+        if not self.machine.recover_from_limit():
+            self._say(f"Hit {self._recover_names}, and the machine is not answering.", "error")
+            return
+        self._activity = "recover"
+        how = ("moving the head back off the switch" if self.machine.last_recovery == "backoff"
+               else "sending the head home to get off the switch")
+        self._say(f"Hit {self._recover_names}. Clearing the stop and {how}...", "warning")
 
     def _try_reconnect(self) -> None:
         now = self._clock()
@@ -138,7 +254,12 @@ class Agent:
             self._finish_failed("Lost connection to the machine")
             return
         if self.machine.job_finished():
-            if st.stops:
+            limits = st.stops & LIMIT_STOP_KEYS
+            if limits:
+                self._finish_failed(f"Hit {limit_names(limits)}, so the job was stopped. Press "
+                                    "Recover to get the head off the switch.")
+                self._limit_active = True  # no automatic recovery after a job: one tap instead
+            elif st.stops:
                 reason = ", ".join(STOP_MESSAGES.get(k, k) for k in sorted(st.stops))
                 self._finish_failed(f"Machine stopped: {reason}")
             else:
@@ -213,13 +334,19 @@ class Agent:
                  "error": self.state.failed_loads.get(q.id)}
                 for q in queued
             ]
+            for q in self._queue_cache:
+                q["edit_url"] = self.edit_url(q["id"])
             loaded = self.state.loaded
-            if loaded is not None and self.state.run_state == "idle" \
-                    and self._remote_flags(loaded.id).canceled:
-                # canceled from the web while waiting at the kiosk: drop it so nobody starts it
+            flags = self._remote_flags(loaded.id) if loaded is not None and \
+                self.state.run_state == "idle" else RemoteFlags()
+            if loaded is not None and flags.canceled:
+                # canceled (or replaced by an edited copy) from the web while waiting at the
+                # kiosk: drop it so nobody starts it
                 self.state.loaded = None
-                self.state.message = f'"{loaded.compiled.name}" was canceled from the web app'
-                self.state.message_is_error = False
+                if flags.note == REPLACED_NOTE:
+                    self._say(f'"{loaded.compiled.name}" was replaced by an edited copy')
+                else:
+                    self._say(f'"{loaded.compiled.name}" was canceled from the web app')
             if self.auto_load and self.state.loaded is None and self.state.run_state == "idle":
                 for q in queued:
                     if q.id not in self.state.failed_loads:
@@ -242,7 +369,7 @@ class Agent:
                 self.state.failed_loads[job_id] = str(e)
                 raise AgentError(str(e)) from e
             try:
-                compiled = compile_job(job, self.profile)
+                loaded = self._prepare(job_id, job)
             except JobValidationError as e:
                 self.source.mark_failed(job_id, str(e))
                 self.state.failed_loads[job_id] = str(e)
@@ -253,14 +380,88 @@ class Agent:
                 self.source.release(job_id)
                 self.state.failed_loads[job_id] = f"Internal error compiling job: {e}"
                 raise AgentError(f"Internal error compiling job: {e}") from e
-            summary = summarize(compiled)
+            entry = self._queue_entry(job_id)
             # who sent it, so the person at the laser knows whose material to put in
-            summary["submitted_by"] = next(
-                (q["submitted_by"] for q in self._queue_cache if q["id"] == job_id), None)
-            self.state.loaded = LoadedJob(job_id, compiled, summary, job)
+            loaded.summary["submitted_by"] = entry.get("submitted_by")
+            loaded.summary["note"] = entry.get("note")
+            self.state.loaded = loaded
             self._queue_cache = [q for q in self._queue_cache if q["id"] != job_id]
-            self.state.message, self.state.message_is_error = f'Loaded "{compiled.name}"', False
+            name = loaded.compiled.name
+            if loaded.too_big:
+                self._say(f'Loaded "{name}", but it is too big for the bed.', "error")
+            elif loaded.summary.get("fit_warning"):
+                self._say(f'Loaded "{name}". It was moved to fit the bed: press Trace boundary '
+                          "before START.", "warning")
+            else:
+                self._say(f'Loaded "{name}"')
             self.source.report_progress(job_id, "loaded", 0.0)
+
+    def _queue_entry(self, job_id: str) -> dict[str, Any]:
+        """The queue tile for a job (fetching the queue if it's new, e.g. back from the editor)."""
+        entry = next((q for q in self._queue_cache if q["id"] == job_id), None)
+        if entry is None:
+            try:
+                q = next((q for q in self.source.list_queued() if q.id == job_id), None)
+            except Exception:  # the claim already succeeded; the tile is only cosmetic
+                q = None
+            entry = {"submitted_by": q.submitted_by, "note": q.note} if q else {}
+        return entry
+
+    def _prepare(self, job_id: str, raw: dict[str, Any]) -> LoadedJob:
+        """Fit check + compile against the effective bed. Raises JobValidationError."""
+        w, h = self.bed_size()
+        fit = fit_to_bed(raw, w, h)
+        job, profile = fit.job, self._bed_profile()
+        if fit.too_big:
+            # compile anyway (for the preview and summary) on a bed big enough to hold it;
+            # Start stays blocked
+            b = job_bounds(job)
+            assert b is not None
+            dx, dy = -min(b[0], 0.0), -min(b[1], 0.0)
+            if dx or dy:
+                job = shift_job(job, dx, dy)
+            profile = self._bed_profile(max(w, b[2] + dx), max(h, b[3] + dy))
+        compiled = compile_job(job, profile)
+        summary = summarize(compiled)
+        summary["fit_warning"] = fit.warning
+        summary["too_big"] = fit.too_big
+        summary["shift"] = [round(fit.dx, 3), round(fit.dy, 3)] if fit.moved else None
+        summary["edit_url"] = self.edit_url(job_id)
+        return LoadedJob(job_id, compiled, summary, job, raw)
+
+    def _refit_loaded(self) -> None:
+        """The bed changed (Initialize bed): fit and compile the loaded job again."""
+        loaded = self.state.loaded
+        if loaded is None or self.state.run_state != "idle":
+            return
+        try:
+            new = self._prepare(loaded.id, loaded.original)
+        except JobValidationError as e:
+            self._say(f"After measuring the bed, the loaded job no longer fits: {e}", "error")
+            return
+        for k in ("submitted_by", "note"):
+            new.summary[k] = loaded.summary.get(k)
+        new.traced = loaded.traced and new.summary["shift"] == loaded.summary.get("shift")
+        self.state.loaded = new
+
+    # ------------------------------------------------------------------ bed
+
+    def bed_size(self) -> tuple[float, float]:
+        """The effective bed: measured by Initialize bed, else the profile's."""
+        cal = self.calibration.current
+        if cal is not None:
+            return cal.width_mm, cal.height_mm
+        return self.profile.bed_width, self.profile.bed_height
+
+    def _bed_profile(self, w: float | None = None, h: float | None = None) -> MachineProfile:
+        bw, bh = self.bed_size()
+        return dataclasses.replace(self.profile, bed_width=w or bw, bed_height=h or bh)
+
+    def edit_url(self, job_id: str) -> str | None:
+        """Where "Edit this job" goes (web app queue only; folder jobs have no editor)."""
+        if not self.source.supports_editing:
+            return None
+        return f"{self.profile.web_url.rstrip('/')}/edit?job={quote(job_id, safe='')}&from=kiosk"
 
     def unload(self) -> None:
         with self.lock:
@@ -309,17 +510,24 @@ class Agent:
             loaded = self.state.loaded
         if loaded is None:
             return None
-        return bed_svg(loaded.job, self.profile.bed_width, self.profile.bed_height)
+        return bed_svg(loaded.job, *self.bed_size())
 
     # ------------------------------------------------------------------ operator actions
 
     def start_blockers(self) -> list[str]:
         with self.lock:
             why = []
-            if self.state.loaded is None:
+            loaded = self.state.loaded
+            if loaded is None:
                 why.append("No job loaded")
+            elif loaded.too_big:
+                why.append(loaded.too_big)
+            elif loaded.needs_trace:
+                why.append("This job was moved to fit the bed. Press Trace boundary to check it "
+                           "is still on your material.")
             if self.state.run_state != "idle":
                 why.append("A job is already running")
+            why.extend(self._activity_blockers())
             why.extend(self.machine.status().start_blockers())
             return list(dict.fromkeys(why))  # agent and firmware can report the same reason
 
@@ -336,6 +544,7 @@ class Agent:
                     raise AgentError("Cannot start: " + "; ".join(why))
             loaded = self.state.loaded
             assert loaded is not None
+            self._last_motion = "job"
             if self._remote_flags(loaded.id).canceled:
                 self.state.loaded = None
                 raise AgentError(f'"{loaded.compiled.name}" was canceled from the web app')
@@ -369,6 +578,8 @@ class Agent:
         with self.lock:
             if self.state.run_state != "idle":
                 raise AgentError("Cannot move the head while a job is running")
+            if self._activity is not None:
+                raise AgentError(self._activity_blockers()[0])
             st = self.machine.status()
             if not st.connected:
                 raise AgentError("Machine not connected")
@@ -379,8 +590,11 @@ class Agent:
                 raise AgentError("Machine is paused")
             if st.only_user_stop:
                 self._leave_user_stop(clear_timeout)
-            x = round(min(max(float(x), 0.0), self.profile.bed_width), 2)
-            y = round(min(max(float(y), 0.0), self.profile.bed_height), 2)
+            # soft limits: the effective bed keeps the head off the far switches
+            bw, bh = self.bed_size()
+            x = round(min(max(float(x), 0.0), bw), 2)
+            y = round(min(max(float(y), 0.0), bh), 2)
+            self._last_motion = "manual"
             # Explicit zero power and absolute mode, whatever the last job left set.
             self.machine.run([SetIntensity(0), SetFeedrate(self.profile.seekrate), Absolute(),
                               Move(x, y)])
@@ -413,6 +627,10 @@ class Agent:
     def stop(self) -> None:
         """Stop is always allowed. A stopped job goes back to the queue."""
         with self.lock:
+            if self._activity == "calibrate":
+                self._abort_init.set()  # the bed-init thread reports it
+            elif self._activity is not None:
+                self._activity = None
             if self.state.run_state in ("running", "paused"):
                 self._finish_stopped("Stopped at the laser", self.machine.status().progress)
             else:
@@ -470,10 +688,216 @@ class Agent:
         with self.lock:
             if self.state.run_state != "idle":
                 raise AgentError("Cannot home while a job is running")
+            if self._activity == "calibrate":
+                raise AgentError("Bed initialization is running")
             st = self.machine.status()
             if not st.connected:
                 raise AgentError("Machine not connected")
-            self.machine.home()
+            if not self.machine.home():
+                raise AgentError("The machine is busy; wait for it to finish")
+            self._activity = "home"
+            self._homed = False
+            self._last_motion = "manual"
+            self._say("Homing...")
+
+    def recover(self) -> None:
+        """One-tap recovery after a limit switch (the Recover button)."""
+        with self.lock:
+            if self.state.run_state != "idle":
+                raise AgentError("Cannot recover while a job is running")
+            if self._activity is not None:
+                raise AgentError(self._activity_blockers()[0])
+            st = self.machine.status()
+            limits = st.stops & LIMIT_STOP_KEYS
+            if not st.connected or not limits:
+                raise AgentError("No limit switch is pressed")
+            self._limit_active = True
+            self._start_recovery(limits)
+
+    def _activity_blockers(self) -> list[str]:
+        return {"calibrate": ["Bed initialization is running"],
+                "home": ["The head is homing"],
+                "recover": ["The head is getting off a limit switch"],
+                "trace": ["The head is tracing the job's outline"]}.get(self._activity or "", [])
+
+    # ------------------------------------------------------------------ trace boundary
+
+    def trace_blockers(self) -> list[str]:
+        with self.lock:
+            why: list[str] = []
+            loaded = self.state.loaded
+            if loaded is None:
+                why.append("No job loaded")
+            elif not loaded.summary.get("laser_bounds"):
+                why.append("This job has nothing to trace")
+            elif loaded.too_big:
+                why.append("This job is too big for the bed")
+            if self.state.run_state != "idle":
+                why.append("A job is running")
+            why.extend(self._activity_blockers())
+            st = self.machine.status()
+            if not st.connected:
+                why.append("Machine not connected")
+            elif st.stops and not st.only_user_stop:
+                why.append("Recover or home the machine first")
+            elif not self._homed:
+                why.append("Home the machine first so the outline is in the right place")
+            elif st.paused:
+                why.append("Machine is paused")
+            return why
+
+    def trace_boundary(self, clear_timeout: float = 3.0) -> None:
+        """Move the head, laser off, around the loaded job's laser bounds at seek rate (like the
+        old app's boundary button), so the student can see the material covers the cut."""
+        with self.lock:
+            why = self.trace_blockers()
+            if why:
+                raise AgentError("Cannot trace: " + "; ".join(why))
+            if self.machine.status().only_user_stop:
+                self._leave_user_stop(clear_timeout)
+            loaded = self.state.loaded
+            assert loaded is not None
+            bw, bh = self.bed_size()
+            x0, y0, x1, y1 = loaded.summary["laser_bounds"]
+            x0, x1 = (round(min(max(v, 0.0), bw), 2) for v in (x0, x1))
+            y0, y1 = (round(min(max(v, 0.0), bh), 2) for v in (y0, y1))
+            path: list[Any] = [Absolute(), SetFeedrate(self.profile.seekrate)]
+            for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)):
+                path += [SetIntensity(0), Move(x, y)]  # explicit zero power on every move
+            self.machine.run(path)
+            self._activity, self._activity_job = "trace", loaded.id
+            self._last_motion = "manual"
+            self._say(f'Tracing the outline of "{loaded.compiled.name}" (laser off)...')
+
+    # ------------------------------------------------------------------ initialize bed
+
+    def initialize_bed(self) -> None:
+        """Measure the travel to the X2 and Y2 switches (kiosk "Initialize bed").
+
+        Home; per axis travel at seek rate to bed_init_fast_fraction of the configured bed,
+        then creep until the far switch trips and read the position; clear the stop and
+        home (the homing cycle backs off a pressed switch). The travel minus bed_margin_mm
+        becomes the effective bed. Runs in a background thread; Stop aborts it.
+        """
+        with self.lock:
+            if self.state.run_state != "idle":
+                raise AgentError("Cannot initialize the bed while a job is running")
+            if self._activity is not None:
+                raise AgentError(self._activity_blockers()[0])
+            st = self.machine.status()
+            if not st.connected:
+                raise AgentError("Machine not connected")
+            if st.door_open:
+                raise AgentError("Close the lid first")
+            if st.paused:
+                raise AgentError("Machine is paused")
+            self._abort_init.clear()
+            self._activity = "calibrate"
+            self._last_motion = "manual"
+            self._say("Initializing the bed: homing...")
+            self._bed_thread = threading.Thread(target=self._bed_init_main, name="bed-init",
+                                                daemon=True)
+            self._bed_thread.start()
+
+    def _init_msg(self, msg: str) -> None:
+        with self.lock:
+            self._say("Initializing the bed: " + msg)
+
+    def _init_wait(self, timeout: float) -> MachineStatus:
+        """Wait (without the agent lock) for the current machine command to finish."""
+        deadline = self._clock() + timeout
+        while True:
+            if self._abort_init.is_set():
+                raise _InitAborted()
+            st = self.machine.status()
+            if not st.connected:
+                raise AgentError("Lost the connection to the machine during bed initialization")
+            if self.machine.job_finished():
+                return st
+            if self._clock() > deadline:
+                self.machine.stop()
+                raise AgentError("Bed initialization timed out; check the machine, then Home")
+            time.sleep(self._init_poll)
+
+    def _init_home(self, msg: str) -> None:
+        self._init_msg(msg)
+        if not self.machine.home():
+            raise AgentError("The machine is busy; try Initialize bed again")
+        st = self._init_wait(180)
+        if st.stops:
+            reasons = ", ".join(STOP_MESSAGES.get(k, k) for k in sorted(st.stops))
+            raise AgentError(f"Homing failed during bed initialization: {reasons}")
+
+    def _init_measure(self, axis: int) -> float:
+        p = self.profile
+        label = "XY"[axis]
+        key = f"{label.lower()}2"
+        side = "right-hand end" if axis == 0 else "front"
+        nominal = p.bed_width if axis == 0 else p.bed_height  # the profile, not a calibration
+        fast_to = round(nominal * p.bed_init_fast_fraction, 2)
+        far = nominal + p.bed_init_overrun_mm
+        creep = p.seekrate * p.bed_init_creep_fraction
+
+        def at(v: float) -> Move:
+            return Move(v, 0.0) if axis == 0 else Move(0.0, v)
+
+        self._init_msg(f"moving toward the {side} of the bed...")
+        self.machine.run([Absolute(), SetIntensity(0), SetFeedrate(p.seekrate), at(fast_to)])
+        st = self._init_wait(fast_to / p.seekrate * 60 + 60)
+        if st.stops:
+            limits = st.stops & LIMIT_STOP_KEYS
+            if not limits:
+                reasons = ", ".join(STOP_MESSAGES.get(k, k) for k in sorted(st.stops))
+                raise AgentError(f"The machine stopped during bed initialization: {reasons}")
+            hit_at = st.pos[axis]
+            self.machine.recover_from_limit()
+            self._init_wait(180)
+            raise AgentError(
+                f"Hit {limit_names(limits)} at {hit_at:.0f} mm, before {fast_to:.0f} mm "
+                f"({p.bed_init_fast_fraction:.0%} of the {nominal:g} mm bed in the settings). "
+                "The bed is smaller than the settings say, so nothing was saved. The head was "
+                "moved off the switch; check bed_width/bed_height in the profile.")
+        self._init_msg(f"creeping toward the {label}2 limit switch...")
+        self.machine.run([SetIntensity(0), SetFeedrate(creep), at(far)])
+        st = self._init_wait((far - fast_to) / creep * 60 + 60)
+        if key in st.stops:
+            return float(st.pos[axis])
+        if st.stops:
+            reasons = ", ".join(STOP_MESSAGES.get(k, k) for k in sorted(st.stops))
+            raise AgentError(f"The machine stopped during bed initialization: {reasons}")
+        raise AgentError(f"Didn't find the {label}2 limit switch within {p.bed_init_overrun_mm:g} "
+                         "mm past the bed edge in the settings. Check the switch and its wiring.")
+
+    def _bed_init_main(self) -> None:
+        try:
+            self._init_home("homing...")
+            tx = self._init_measure(0)
+            self._init_home(f"X2 switch at {tx:.1f} mm; clearing the stop and homing...")
+            ty = self._init_measure(1)
+            self._init_home(f"Y2 switch at {ty:.1f} mm; clearing the stop and homing...")
+            when = datetime.now(timezone.utc).replace(microsecond=0)
+            cal = BedCalibration.from_measurement(tx, ty, when, self.profile.bed_margin_mm)
+            self.calibration.save(cal)
+            self._quietly(self.source.publish_bed_size, cal.width_mm, cal.height_mm, when)
+            with self.lock:
+                self._activity = None
+                self._homed = True
+                self._refit_loaded()
+                self._say(f"Bed initialized: {cal.width_mm:g} x {cal.height_mm:g} mm usable "
+                          f"(switches at {tx:.1f} x {ty:.1f} mm, {cal.margin_mm:g} mm kept clear).")
+        except _InitAborted:
+            with self.lock:
+                self._activity = None
+                self._say("Bed initialization stopped. The bed size was not changed. Press Home "
+                          "before carrying on.", "warning")
+        except Exception as e:
+            if not isinstance(e, AgentError):
+                log.exception("bed initialization failed")
+            with self.lock:
+                self._activity = None
+                self._homed = False
+                self._limit_active = True  # we handled any switch ourselves
+                self._say(f"Bed initialization failed: {e}", "error")
 
     # ------------------------------------------------------------------ view
 
@@ -497,5 +921,15 @@ class Agent:
                 "message_is_error": self.state.message_is_error,
                 "start_blockers": self.start_blockers(),
                 "start_keys": list(self.profile.kiosk.start_keys),
-                "bed": [self.profile.bed_width, self.profile.bed_height],
+                "bed": list(self.bed_size()),
+                "profile_bed": [self.profile.bed_width, self.profile.bed_height],
+                "bed_calibration": cal.to_dict() if (cal := self.calibration.current) else None,
+                "activity": self._activity,
+                "homed": self._homed,
+                "trace_blockers": self.trace_blockers(),
+                "traced": bool(loaded and loaded.traced),
+                "recover_available": self.state.run_state == "idle" and self._activity is None
+                and st.connected and st.limit_hit,
+                "message_is_warning": self.state.message_is_warning,
+                "can_edit": self.source.supports_editing,
             }

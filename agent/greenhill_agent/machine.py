@@ -15,6 +15,24 @@ from .driveboard.protocol import LIMIT_STOP_KEYS, STOP_MESSAGES
 from .ops import Op
 
 
+# Where each limit switch is, for messages. Home is X1/Y1: the firmware homes toward -X
+# then -Y (stepper.c stepper_homing_cycle), which is the bed's top-left (back-left) corner.
+LIMIT_NAMES: dict[str, str] = {
+    "x1": "the left-hand X limit (home side)",
+    "x2": "the right-hand X limit",
+    "y1": "the back Y limit (home side)",
+    "y2": "the front Y limit",
+    "z1": "the top Z limit",
+    "z2": "the bottom Z limit",
+}
+
+
+def limit_names(stops: frozenset[str] | set[str]) -> str:
+    """"the right-hand X limit" / "the right-hand X limit and the front Y limit"."""
+    names = [LIMIT_NAMES[k] for k in sorted(stops) if k in LIMIT_NAMES]
+    return " and ".join(names)
+
+
 @dataclass
 class MachineStatus:
     connected: bool = False
@@ -101,8 +119,25 @@ class Machine(ABC):
         """Leave stop mode so new commands are accepted."""
 
     @abstractmethod
-    def home(self) -> None:
-        """Run the homing cycle (also clears a stop condition)."""
+    def home(self) -> bool:
+        """Start the homing cycle (also clears a stop condition). False if it can't start now
+        (busy with a job). job_finished() turns True when the head is home."""
+
+    @abstractmethod
+    def recover_from_limit(self) -> bool:
+        """Get off a pressed limit switch after a limit stop, then be ready for commands.
+        job_finished() turns True when done. Today this is "clear the stop, then home",
+        because that is all the firmware can do (see the driver for the planned firmware
+        hook)."""
+
+    def homing_in_progress(self) -> bool:
+        return False
+
+    @property
+    def last_recovery(self) -> str:
+        """What the last recover_from_limit() did: "homing" or "backoff" (moved off the
+        switch in place, position kept; needs direction-aware limits in the firmware)."""
+        return "homing"
 
     @abstractmethod
     def air_assist(self, on: bool) -> None: ...

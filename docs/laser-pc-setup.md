@@ -48,6 +48,12 @@ Only one program can talk to the Lasersaur at a time.
    (step 2.3), the USB cable, and `C:\GreenhillLaser\agent\logs\agent.log`.
 4. Press **Home**. The head should move to the home corner, as with the old app.
 5. On the **Move head** tab, jog a little with the arrow pad to confirm motion, then Home again.
+6. **Initialize bed** (Move head tab, under STOP). Clear the bed and close the lid, then
+   confirm. The head homes, runs toward the right-hand end, creeps the last part until the X
+   limit switch clicks, homes, does the same toward the front (Y), and homes again. The kiosk
+   then shows the measured bed size and date (a few mm either side of 1220 × 610 is normal).
+   The website's editor uses that size too. Re-run it if the switches or belts are adjusted.
+   If it says a switch tripped before 80 % of the bed, check `bed_width`/`bed_height`.
 
 ## 5. First test cut
 
@@ -55,7 +61,9 @@ Only one program can talk to the Lasersaur at a time.
    choose **Corrugated cardboard**, set it to **Cut**, and **Queue job**.
 2. Within a few seconds it appears as a tile on the kiosk's **Jobs** tab. Drag it into the
    green box to load it.
-3. Put cardboard on the bed near the top-left, close the lid, and press **Start**.
+3. Put cardboard on the bed near the top-left and press **Trace boundary** (under Unload):
+   the head moves around the outline of the cut with the laser off, so you can see the
+   cardboard covers it. Close the lid and press **Start**.
 4. Check the cut lands where the editor showed it and the power looks right. Then queue a
    second job, start it, and press **Stop** on the website: the laser should halt and the job
    go back in the queue.

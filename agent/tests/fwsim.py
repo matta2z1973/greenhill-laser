@@ -17,19 +17,40 @@ from dataclasses import dataclass, field
 from greenhill_agent.driveboard import protocol as p
 
 X_STEPS_PER_MM = 88.88888888  # firmware config.driveboardusb.h
+Y_STEPS_PER_MM = 90.90909090
 
 
 @dataclass
 class RasterLine:
     x_from: float
     x_to: float
-    y: float
-    pixel_width: float
+    y: float  # y at the end of the line (horizontal lines: their y)
+    pixel_width: float  # as sent (PARAM_PIXEL_WIDTH)
     data: bytes = b""  # raw data bytes (128..255), in travel order
+    y_from: float | None = None
+
+    @property
+    def axis(self) -> int:
+        """0 for lines along x, 1 for lines along y (the firmware's dominant axis)."""
+        dy = 0.0 if self.y_from is None else abs(self.y - self.y_from)
+        return 1 if dy > abs(self.x_to - self.x_from) else 0
+
+    @property
+    def start(self) -> float:
+        return self.x_from if self.axis == 0 else float(self.y_from)  # type: ignore[arg-type]
+
+    @property
+    def end(self) -> float:
+        return self.x_to if self.axis == 0 else self.y
+
+    @property
+    def across(self) -> float:
+        """Where the line sits across its direction: y for horizontal, x for vertical."""
+        return self.y if self.axis == 0 else self.x_to
 
     @property
     def direction(self) -> int:
-        return 1 if self.x_to > self.x_from else -1
+        return 1 if self.end > self.start else -1
 
 
 @dataclass
@@ -72,7 +93,7 @@ def parse(data: bytes) -> Stream:
             if b == p.CMD_LINE:
                 pos = list(target)
             elif b == p.CMD_RASTER:
-                out.rasters.append(RasterLine(pos[0], target[0], target[1], pw))
+                out.rasters.append(RasterLine(pos[0], target[0], target[1], pw, y_from=pos[1]))
                 pos = list(target)
             pdata = []
         i += 1
@@ -88,17 +109,22 @@ def pixel_intervals(line: RasterLine, ideal: bool = False) -> list[tuple[float, 
     its boundary (starting at step 1), so pixels lag 1-2 steps behind the ideal
     position in the direction of travel.
     """
+    # planner.c: pixel_steps_x1024 = lround(pixel_width*CONFIG_X_STEPS_PER_MM*1024), whatever
+    # the line's axis; the steps counted are the dominant axis's. So on a Y line a pixel
+    # is pixel_width * X/Y mm long.
+    spm = X_STEPS_PER_MM if line.axis == 0 else Y_STEPS_PER_MM
     if ideal:
-        length = abs(line.x_to - line.x_from)
-        n = min(math.ceil(length / line.pixel_width - 1e-9), len(line.data))
+        pw = line.pixel_width * X_STEPS_PER_MM / spm
+        length = abs(line.end - line.start)
+        n = min(math.ceil(length / pw - 1e-9), len(line.data))
         out = []
         for k in range(n):
-            xa = line.x_from + line.direction * k * line.pixel_width
-            xb = line.x_from + line.direction * (k + 1) * line.pixel_width
+            xa = line.start + line.direction * k * pw
+            xb = line.start + line.direction * (k + 1) * pw
             out.append((min(xa, xb), max(xa, xb), line.data[k]))
         return out
-    s0 = round(line.x_from * X_STEPS_PER_MM)
-    s1 = round(line.x_to * X_STEPS_PER_MM)
+    s0 = round(line.start * spm)
+    s1 = round(line.end * spm)
     count = abs(s1 - s0)
     step_px = round(line.pixel_width * X_STEPS_PER_MM * 1024)
     fire_steps: list[int] = []
@@ -114,12 +140,13 @@ def pixel_intervals(line: RasterLine, ideal: bool = False) -> list[tuple[float, 
     for k in range(n):
         a = fire_steps[k]
         b = fire_steps[k + 1] if k + 1 < len(fire_steps) else count
-        xa = (s0 + line.direction * a) / X_STEPS_PER_MM
-        xb = (s0 + line.direction * b) / X_STEPS_PER_MM
+        xa = (s0 + line.direction * a) / spm
+        xb = (s0 + line.direction * b) / spm
         out.append((min(xa, xb), max(xa, xb), line.data[k]))
     return out
 
 
 def pixel_centers(line: RasterLine, ideal: bool = False) -> dict[int, float]:
-    """data byte -> centre x of the pixel that burned it (bytes must be unique per row)."""
+    """data byte -> centre (along the line) of the pixel that burned it (bytes must be
+    unique per row)."""
     return {v: (lo + hi) / 2 for lo, hi, v in pixel_intervals(line, ideal)}

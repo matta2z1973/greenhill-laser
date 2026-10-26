@@ -63,6 +63,7 @@ class RemoteFlags:
     """What remote users asked for. Remote users may cancel or stop, never start."""
     canceled: bool = False
     stop_requested: bool = False
+    note: str | None = None  # e.g. "Replaced by an edited copy" on a canceled job
 
 
 class JobSource(ABC):
@@ -71,6 +72,10 @@ class JobSource(ABC):
     Lifecycle of one job: list_queued() -> claim() -> report_progress()* ->
     mark_done() or mark_failed(). A claimed job no longer appears in list_queued().
     """
+
+    # Jobs can be opened in the web editor ("Edit this job" at the kiosk). Only the web
+    # app's queue has an editor; folder jobs are plain files.
+    supports_editing = False
 
     @abstractmethod
     def list_queued(self) -> list[QueuedJob]:
@@ -103,6 +108,9 @@ class JobSource(ABC):
 
     def heartbeat(self, snapshot: dict[str, Any]) -> None:
         """Publish machine status so the web app can show it. Optional."""
+
+    def publish_bed_size(self, width_mm: float, height_mm: float, calibrated_at: datetime) -> None:
+        """Tell the web app the measured (effective) bed, so the editor uses it. Optional."""
 
     def requeue_stopped(self, job_id: str, note: str) -> None:
         """A running job was stopped: put it back in the queue (keeping its place) with a note."""
@@ -313,6 +321,8 @@ class SupabaseJobSource(JobSource):
     still 'queued', so a job can't be taken twice or after its owner canceled it.
     """
 
+    supports_editing = True
+
     def __init__(self, url: str, anon_key: str, email: str, password: str,
                  machine_id: str = "lasersaur", *,
                  transport: httpx.BaseTransport | None = None,
@@ -387,7 +397,7 @@ class SupabaseJobSource(JobSource):
 
     def list_queued(self) -> list[QueuedJob]:
         r = self._request("GET", "/rest/v1/jobs", params={
-            "select": "id,name,queued_at,queue_position,est_seconds,error,"
+            "select": "id,name,queued_at,queue_position,est_seconds,error,note,"
                       "owner:profiles(email,full_name),material:materials(name)",
             "machine_id": f"eq.{self.machine_id}", "status": "eq.queued",
             "order": "queue_position.asc,queued_at.asc"})
@@ -400,7 +410,8 @@ class SupabaseJobSource(JobSource):
                 submitted_by=owner.get("full_name") or owner.get("email"),
                 est_seconds=row.get("est_seconds"),
                 material=(row.get("material") or {}).get("name"),
-                note=row.get("error"),
+                # jobs.note ("Edited at the laser") and the last run's stop note (in error)
+                note=" · ".join(n for n in (row.get("note"), row.get("error")) if n) or None,
                 position=datetime.fromisoformat(row["queue_position"]) if row.get("queue_position") else None))
         return out
 
@@ -440,12 +451,13 @@ class SupabaseJobSource(JobSource):
 
     def remote_flags(self, job_id: str) -> RemoteFlags:
         r = self._request("GET", "/rest/v1/jobs", params={
-            "select": "status,stop_requested", "id": f"eq.{job_id}"})
+            "select": "status,stop_requested,note", "id": f"eq.{job_id}"})
         rows = r.json()
         if not rows:
             return RemoteFlags(canceled=True)  # deleted by a teacher
         return RemoteFlags(canceled=rows[0]["status"] == "canceled",
-                           stop_requested=bool(rows[0]["stop_requested"]))
+                           stop_requested=bool(rows[0]["stop_requested"]),
+                           note=rows[0].get("note"))
 
     def requeue_stopped(self, job_id: str, note: str) -> None:
         self._started.discard(job_id)
@@ -536,6 +548,11 @@ class SupabaseJobSource(JobSource):
             self._thumbs.clear()
         self._thumbs[job_id] = thumb
         return thumb
+
+    def publish_bed_size(self, width_mm: float, height_mm: float, calibrated_at: datetime) -> None:
+        self._request("PATCH", "/rest/v1/machines", params={"id": f"eq.{self.machine_id}"},
+                      json={"bed_width_mm": round(width_mm, 2), "bed_height_mm": round(height_mm, 2),
+                            "bed_calibrated_at": calibrated_at.isoformat()})
 
     def heartbeat(self, snapshot: dict[str, Any]) -> None:
         m = snapshot.get("machine", {})

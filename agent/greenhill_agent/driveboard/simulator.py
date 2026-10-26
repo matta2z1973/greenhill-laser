@@ -14,6 +14,12 @@ from dataclasses import dataclass, field
 from . import protocol as p
 
 RX_BUFFER_SIZE = 256  # ring buffer holds at most 255 bytes
+# Real limit switches, in table coordinates (what status reports). Home (X1/Y1) is behind the
+# table origin by the firmware's CONFIG_X/Y_ORIGIN_OFFSET; X2/Y2 sit just past the nominal
+# 1220 x 610 bed. "Initialize bed" measures the X2/Y2 positions.
+DEFAULT_TRAVEL = (1226.0, 616.0)
+HOME_OFFSET = 5.0
+_PRESSED_EPS = 1e-9
 
 
 @dataclass
@@ -29,9 +35,20 @@ class SimState:
 
 
 class SimulatedDriveboard:
-    def __init__(self, *, consume_per_read: int = 64, version: float = 14.08) -> None:
+    def __init__(self, *, consume_per_read: int = 64, version: float = 14.08,
+                 travel: tuple[float, float] | None = DEFAULT_TRAVEL,
+                 direction_aware_limits: bool = False) -> None:
         self.consume_per_read = consume_per_read  # how fast the "machine" eats its buffer
         self.version = version
+        # travel=None: no switches at all (the head goes anywhere)
+        self.travel = travel
+        self.limits: dict[str, float] | None = None if travel is None else {
+            "x1": -HOME_OFFSET, "x2": travel[0], "y1": -HOME_OFFSET, "y2": travel[1]}
+        self.pos = [0.0, 0.0, 0.0]  # where the head is (stops short at a switch)
+        # False: today's firmware, any pressed switch stops any motion (only homing gets
+        # off it). True: the planned firmware change, a switch only stops motion toward it,
+        # so the head can simply move away (report version >= 26 with it).
+        self.direction_aware_limits = direction_aware_limits
         self.door_open = False
         self.chiller_off = False
         self.hold = False  # True = machine stalls (never consumes), for flow-control tests
@@ -78,7 +95,8 @@ class SimulatedDriveboard:
 
     def set_dtr(self, value: bool) -> None:
         if value and not self._dtr:  # DTR rising edge resets the Arduino
-            self.__init__(consume_per_read=self.consume_per_read, version=self.version)  # type: ignore[misc]
+            self.__init__(consume_per_read=self.consume_per_read, version=self.version,  # type: ignore[misc]
+                          travel=self.travel, direction_aware_limits=self.direction_aware_limits)
         self._dtr = value
 
     def close(self) -> None:
@@ -160,18 +178,74 @@ class SimulatedDriveboard:
             self._request_stop(p.ERROR_INVALID_MARKER)
         self._pdata = []
 
+    _LIMIT_CODES = {"x1": p.ERROR_LIMIT_HIT_X1, "x2": p.ERROR_LIMIT_HIT_X2,
+                    "y1": p.ERROR_LIMIT_HIT_Y1, "y2": p.ERROR_LIMIT_HIT_Y2}
+
+    def pressed(self) -> list[str]:
+        """Switches the head is sitting on."""
+        if self.limits is None:
+            return []
+        lim, (x, y) = self.limits, self.pos[:2]
+        out = []
+        if x <= lim["x1"] + _PRESSED_EPS:
+            out.append("x1")
+        if x >= lim["x2"] - _PRESSED_EPS:
+            out.append("x2")
+        if y <= lim["y1"] + _PRESSED_EPS:
+            out.append("y1")
+        if y >= lim["y2"] - _PRESSED_EPS:
+            out.append("y2")
+        return out
+
+    def _move(self, dest: list[float]) -> list[float]:
+        """Move the head toward dest; stop at the first switch on the way (stepper.c checks
+        the switches on every step, whichever way the head is going)."""
+        start = list(self.pos)
+        if self.limits is not None:
+            already = self.pressed()
+            if self.direction_aware_limits:
+                toward = {"x1": dest[0] < start[0], "x2": dest[0] > start[0],
+                          "y1": dest[1] < start[1], "y2": dest[1] > start[1]}
+                already = [k for k in already if toward[k]]
+            if already:
+                self._request_stop(self._LIMIT_CODES[already[0]])
+                return start
+            t_hit, key = 1.0, None
+            for axis, lo, hi in ((0, "x1", "x2"), (1, "y1", "y2")):
+                a, b = start[axis], dest[axis]
+                if b >= self.limits[hi] and b != a:
+                    t, k = (self.limits[hi] - a) / (b - a), hi
+                elif b <= self.limits[lo] and b != a:
+                    t, k = (self.limits[lo] - a) / (b - a), lo
+                else:
+                    continue
+                if t < t_hit or key is None:
+                    t_hit, key = t, k
+            if key is not None:
+                self.pos = [s + (e - s) * t_hit for s, e in zip(start, dest)]
+                self.state.target = list(self.pos)  # firmware syncs its target on a stop
+                self._request_stop(self._LIMIT_CODES[key])
+                return self.pos
+        self.pos = list(dest)
+        return self.pos
+
     def _on_cmd(self, c: int) -> None:
         st = self.state
         if c == p.CMD_LINE:
-            st.executed.append(("line", tuple(st.target), st.feedrate, st.intensity))
+            at = self._move(list(st.target))
+            st.executed.append(("line", tuple(at), st.feedrate, st.intensity))
         elif c == p.CMD_RASTER:
-            st.executed.append(("raster", tuple(st.target), st.feedrate, st.intensity, st.pixel_width))
+            at = self._move(list(st.target))
+            st.executed.append(("raster", tuple(at), st.feedrate, st.intensity, st.pixel_width))
         elif c == p.CMD_REF_ABSOLUTE:
             st.absolute = True
         elif c == p.CMD_REF_RELATIVE:
             st.absolute = False
         elif c == p.CMD_HOMING:
+            # homing_delimit backs off any pressed switch, then the cycle homes and the
+            # firmware moves to the table origin
             st.target = [0.0, 0.0, 0.0]
+            self.pos = [0.0, 0.0, 0.0]
             st.executed.append(("homing",))
         elif c == p.CMD_AIR_ENABLE:
             st.air = True
@@ -218,9 +292,12 @@ class SimulatedDriveboard:
             o.append(p.INFO_CHILLER_OFF)
         if self.stop_code is not None:
             o.append(self.stop_code)
-        o += p.encode_param(p.INFO_POS_X, st.target[0])
-        o += p.encode_param(p.INFO_POS_Y, st.target[1])
-        o += p.encode_param(p.INFO_POS_Z, st.target[2])
+        for key in self.pressed():  # firmware always reports pressed switches
+            if self._LIMIT_CODES[key] != self.stop_code:
+                o.append(self._LIMIT_CODES[key])
+        o += p.encode_param(p.INFO_POS_X, self.pos[0])
+        o += p.encode_param(p.INFO_POS_Y, self.pos[1])
+        o += p.encode_param(p.INFO_POS_Z, self.pos[2])
         o += p.encode_param(p.INFO_STACK_CLEARANCE, 1000)
         if super_:
             o += p.encode_param(p.INFO_VERSION, self.version * 100)

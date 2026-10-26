@@ -10,6 +10,7 @@ import math
 from typing import Any
 
 PASS_TYPES = ("cut", "score", "engrave-fill", "engrave-image")
+RASTER_DIRECTIONS = ("horizontal", "vertical")
 MAX_ERRORS = 20
 _EPS = 1e-6  # tolerate float noise at the bed edge (e.g. 1220.0000000001)
 
@@ -116,6 +117,11 @@ def validate_job(job: Any, bed_width: float, bed_height: float) -> None:
         if "label" in ps and not isinstance(ps["label"], str):
             err.add(f'{name}: "label" must be a string')
         if ptype in ("engrave-fill", "engrave-image"):
+            if "direction" in ps and ps["direction"] not in RASTER_DIRECTIONS:
+                err.add(f'{name}: "direction" must be "horizontal" or "vertical" '
+                        f'(got {ps["direction"]!r})')
+            if "bidirectional" in ps and not isinstance(ps["bidirectional"], bool):
+                err.add(f'{name}: "bidirectional" must be true or false (got {ps["bidirectional"]!r})')
             if "pxsize" not in ps:
                 err.add(f'{name}: missing "pxsize"')
             elif not _is_num(ps["pxsize"]) or ps["pxsize"] <= 0:

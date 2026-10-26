@@ -5,6 +5,7 @@ node_modules/
 # agent (Python)
 agent/.venv/
 agent/profile.local.json
+agent/calibration*.local.json
 agent/jobs/
 __pycache__/
 *.py[cod]

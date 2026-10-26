@@ -51,6 +51,11 @@ def _merge(spans: list[Span]) -> list[Span]:
     return out
 
 
+def transpose_polygons(polygons: Sequence[Polygon]) -> list[list[list[list[float]]]]:
+    """Swap x and y, so vertical scanlines can be computed as horizontal ones."""
+    return [[[[pt[1], pt[0]] for pt in ring] for ring in poly] for poly in polygons]
+
+
 def fill_spans(polygons: Sequence[Polygon], pxsize: float) -> list[tuple[float, list[Span]]]:
     """Return [(y, [(x_start, x_end), ...]), ...] for every scanline with something to fill.
 

@@ -53,6 +53,24 @@ class MachineProfile:
     # Shifts right-to-left raster/fill rows in x (mm, + = right) to cancel
     # direction-dependent lag. Calibrate with a vertical-line test pattern.
     raster_bidir_offset_mm: float = 0.0
+    # The same for vertical rasters (bottom-to-top lines, shifted in y): the Y axis can lag
+    # differently from X.
+    raster_bidir_offset_y_mm: float = 0.0
+    # Firmware steps per mm (config.driveboard*.h). The firmware turns the raster pixel
+    # width into steps with the X value even when a raster line runs along Y, so vertical
+    # image rasters send pixel width * y/x to come out the right size.
+    x_steps_per_mm: float = 88.88888888
+    y_steps_per_mm: float = 90.90909090
+    # The web app. The kiosk's "Edit this job" opens {web_url}/edit?job=...&from=kiosk in
+    # the kiosk window, and the editor comes back to the kiosk with ?load=<new job id>.
+    web_url: str = "https://greenhill-laser.vercel.app"
+    # "Initialize bed": per axis, travel at seekrate to this fraction of the bed size above,
+    # then creep at this fraction of seekrate until the far switch trips (searching up to
+    # bed_init_overrun_mm past the bed). The measured travel minus the margin is the bed.
+    bed_init_fast_fraction: float = 0.8
+    bed_init_creep_fraction: float = 0.1
+    bed_init_overrun_mm: float = 100.0
+    bed_margin_mm: float = 2.0
     kiosk: KioskConfig = field(default_factory=KioskConfig)
     job_source: JobSourceConfig = field(default_factory=JobSourceConfig)
 
@@ -75,14 +93,24 @@ class MachineProfile:
         return prof
 
     def validate(self) -> None:
-        for name in ("bed_width", "bed_height", "seekrate", "pxsize", "baudrate"):
+        for name in ("bed_width", "bed_height", "seekrate", "pxsize", "baudrate",
+                     "x_steps_per_mm", "y_steps_per_mm"):
             if getattr(self, name) <= 0:
                 raise ValueError(f"profile {name} must be > 0")
         for name in ("fill_leadin", "raster_leadin"):
             if getattr(self, name) < 0:
                 raise ValueError(f"profile {name} must be >= 0")
-        if abs(self.raster_bidir_offset_mm) > 5:
-            raise ValueError("profile raster_bidir_offset_mm looks wrong (more than 5 mm)")
+        if not self.web_url.startswith(("https://", "http://")):
+            raise ValueError("profile web_url must start with https://")
+        if not 0 < self.bed_init_fast_fraction < 1:
+            raise ValueError("profile bed_init_fast_fraction must be between 0 and 1")
+        if not 0 < self.bed_init_creep_fraction <= 0.5:
+            raise ValueError("profile bed_init_creep_fraction must be between 0 and 0.5")
+        if self.bed_init_overrun_mm <= 0 or not 0 <= self.bed_margin_mm < 50:
+            raise ValueError("profile bed_init_overrun_mm / bed_margin_mm look wrong")
+        for name in ("raster_bidir_offset_mm", "raster_bidir_offset_y_mm"):
+            if abs(getattr(self, name)) > 5:
+                raise ValueError(f"profile {name} looks wrong (more than 5 mm)")
 
     def job_folder(self) -> Path:
         path = Path(self.job_source.folder)

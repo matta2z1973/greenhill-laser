@@ -3,6 +3,10 @@
 Pixel grid, same as the old app: rows are `pxsize` apart and pixels along a row are
 `pxsize / 2` wide ("2x horizontal resolution"), so an image placed `width` x
 `height` mm becomes int(width / (pxsize/2)) x int(height / pxsize) pixels.
+
+Vertical rasters swap the roles: lines are image columns `pxsize` apart and pixels
+along a column are `pxsize / 2` tall. The prepared image is transposed so that
+"rows" are always the raster lines, in travel order (top to bottom for vertical).
 """
 
 from __future__ import annotations
@@ -61,16 +65,25 @@ def decode_data_url(data: str) -> Image.Image:
     return img
 
 
-def prepare_image(img: Image.Image, width_mm: float, height_mm: float, pxsize: float) -> RasterImage:
+def prepare_image(img: Image.Image, width_mm: float, height_mm: float, pxsize: float,
+                  vertical: bool = False, along_px: float | None = None) -> RasterImage:
     """Composite alpha on white, resize to the raster grid, convert to grayscale.
 
     For images without alpha this is the old order (resize BICUBIC, then "L").
     With alpha we composite on white *before* resizing so transparent pixels'
     hidden colours can't bleed into edges (the old code resized RGBA first).
     """
-    px_w = _count(width_mm, pxsize / 2.0)
-    px_h = _count(height_mm, pxsize)
-    if px_w < 3 or px_h < 1:
+    if vertical:  # columns are the lines: double resolution along y instead of x
+        # along_px: the pixel length the firmware really burns on a Y line (see compile.py)
+        # nearest count (not floor): the burned pixel length differs a little from pxsize/2,
+        # and rounding keeps the image within half a pixel of its size
+        px_w = _count(width_mm, pxsize)
+        px_h = int(round(height_mm / along_px)) if along_px else _count(height_mm, pxsize / 2.0)
+        along, lines = px_h, px_w
+    else:
+        px_w, px_h = _count(width_mm, pxsize / 2.0), _count(height_mm, pxsize)
+        along, lines = px_w, px_h
+    if along < 3 or lines < 1:
         raise ImageDecodeError(
             f"image is too small ({width_mm:g} x {height_mm:g} mm) for pxsize {pxsize:g} mm")
     if img.mode in ("RGBA", "LA", "PA") or (img.mode == "P" and "transparency" in img.info):
@@ -82,4 +95,6 @@ def prepare_image(img: Image.Image, width_mm: float, height_mm: float, pxsize: f
         img = img.convert("RGB")
     img = img.resize((px_w, px_h), resample=Image.Resampling.BICUBIC)
     img = img.convert("L")
-    return RasterImage(px_w, px_h, img.tobytes())
+    if vertical:  # column i becomes row i, top pixel first
+        img = img.transpose(Image.Transpose.TRANSPOSE)
+    return RasterImage(along, lines, img.tobytes())

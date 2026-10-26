@@ -39,6 +39,18 @@ POLL_INTERVAL = 0.004  # seconds between loop iterations (same as the old app)
 # so a single ready frame is not proof the firmware has run everything.
 READY_FRAMES_TO_FINISH = 2
 
+# Limit back-off ("move off a pressed switch in place"). Today's firmware (VERSION 1807,
+# reported as "18.07") stops on ANY pressed limit whatever the direction (stepper.c, the
+# limit check in the step interrupt), so only the homing cycle can get off a switch. The
+# planned firmware change makes the check direction-aware (X1 only stops -X motion, X2
+# only +X, same for Y) and must raise VERSION to at least this value so the agent knows.
+BACKOFF_MIN_FIRMWARE = 26.0
+BACKOFF_STEP_MM = 1.0  # one small move away from the switch per status frame
+BACKOFF_MAX_STEPS = 15
+BACKOFF_FEED = 600.0  # mm/min, slow and gentle
+# which way is "away" from each switch: (axis index, direction)
+_AWAY = {"x1": (0, 1.0), "x2": (0, -1.0), "y1": (1, 1.0), "y2": (1, -1.0)}
+
 
 class ConnectError(Exception):
     pass
@@ -54,8 +66,16 @@ class DriveboardMachine(Machine):
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
         appver: str = "",
+        status_interval: float = STATUS_INTERVAL,
+        limit_backoff: bool | None = None,
     ) -> None:
         self._factory = transport_factory
+        self._status_interval = status_interval
+        # None: decide from the firmware version (BACKOFF_MIN_FIRMWARE); True/False: force
+        self._limit_backoff = limit_backoff
+        self._backoff_keys: list[str] = []
+        self._backoff_steps = 0
+        self._backoff_skip = 0
         self._reset_on_connect = reset_on_connect
         self._hello_timeout = hello_timeout
         self._clock = clock
@@ -82,6 +102,8 @@ class DriveboardMachine(Machine):
         self._status = p.new_status(appver)
 
         self._job_active = False
+        self._job_kind = "job"  # "job" (run()), "homing" or "backoff" (recover_from_limit)
+        self._last_recovery = "homing"
         self._tx_emptied = False
         self._ready_streak = 0
 
@@ -174,7 +196,7 @@ class DriveboardMachine(Machine):
                 self._disconnected(str(e))
                 return
             now = self._clock()
-            if now - self._last_status_request > STATUS_INTERVAL:
+            if now - self._last_status_request > self._status_interval:
                 self.request_status = 2 if self._status["ready"] else 1
                 self._last_status_request = now
 
@@ -206,7 +228,9 @@ class DriveboardMachine(Machine):
         self.tx_pos = 0
         self.job_size = 0
         self._paused = False
-        self._job_active = False
+        # The job itself ends in _on_frame, with the frame that carries the flag, so callers
+        # see job_finished() and that frame's status (e.g. the position at a limit trip)
+        # together.
         assert self.device is not None
         self.device.reset_output_buffer()
 
@@ -216,10 +240,28 @@ class DriveboardMachine(Machine):
         frame["appver"] = self._appver
         frame["progress"] = 1.0 if self.job_size == 0 else round(self.tx_pos / self.job_size, 3)
         self._status = frame
-        if self._job_active and self._tx_emptied:
-            if frame["stops"]:
+        if not self._job_active:
+            return
+        stops = set(frame["stops"])
+        if self._job_kind == "backoff":
+            self._backoff_frame(frame, stops)
+            return
+        if self._job_kind == "homing":
+            # The homing cycle drives into the X1/Y1 switches on purpose (and backs off a
+            # pressed X2/Y2 first), so limit flags come and go while it runs. Only another
+            # error ends it early.
+            if stops - p.LIMIT_STOP_KEYS:
                 self._job_active = False
-            elif frame["ready"]:
+            elif stops or not frame["ready"]:
+                self._ready_streak = 0
+            else:
+                self._ready_streak += 1
+                if self._ready_streak >= READY_FRAMES_TO_FINISH:
+                    self._job_active = False
+        elif stops:
+            self._job_active = False
+        elif self._tx_emptied:
+            if frame["ready"]:
                 self._ready_streak += 1
                 if self._ready_streak >= READY_FRAMES_TO_FINISH:
                     self._job_active = False
@@ -317,6 +359,7 @@ class DriveboardMachine(Machine):
             if self.device is None:
                 raise ConnectError("not connected")
             self._job_active = True
+            self._job_kind = "job"
             self._tx_emptied = False
             self._ready_streak = 0
             self.send_bytes(data)
@@ -349,13 +392,145 @@ class DriveboardMachine(Machine):
         with self.lock:
             self.request_resume = True
 
-    def home(self) -> None:
+    def home(self) -> bool:
         with self.lock:
-            if self._status["ready"] or self._status["stops"]:
-                self.request_resume = True  # recover from stop mode first
-                self.send_bytes(bytes((p.CMD_HOMING,)))
-            else:
+            if self.device is None:
+                return False
+            if not (self._status["ready"] or self._status["stops"]):
                 log.warning("ignoring homing while a job is running")
+                return False
+            self._start_homing()
+            return True
+
+    def limit_backoff_supported(self) -> bool:
+        """Can the firmware move off a pressed switch without homing (direction-aware limits)?"""
+        if self._limit_backoff is not None:
+            return self._limit_backoff
+        try:
+            return float(self._status.get("firmver") or 0) >= BACKOFF_MIN_FIRMWARE
+        except ValueError:
+            return False
+
+    def recover_from_limit(self) -> bool:
+        """Get the head off a pressed limit switch; job_finished() turns True when done.
+
+        In stop mode the firmware ignores everything but RESUME. With today's firmware
+        the only thing that moves the head off a pressed switch is the homing cycle
+        (homing_delimit backs off 20 mm with the limits disabled, then homes), so we
+        resume and home. With direction-aware limits (limit_backoff_supported) we resume
+        and step away from the tripped switch until it releases, keeping the position.
+        last_recovery says which one ran.
+        """
+        with self.lock:
+            if self.device is None:
+                return False
+            keys = [k for k in self._status.get("stops", {}) if k in _AWAY]
+            if keys and self.limit_backoff_supported():
+                self._start_backoff(keys)
+            else:
+                self._start_homing()
+            return True
+
+    @property
+    def last_recovery(self) -> str:
+        """What the last recover_from_limit() did: "backoff" or "homing"."""
+        return self._last_recovery
+
+    def _start_backoff(self, keys: list[str]) -> None:
+        assert self.device is not None
+        self._last_recovery = "backoff"
+        self.tx_buffer = bytearray()
+        self.tx_pos = 0
+        self.job_size = 0
+        self._paused = False
+        self.request_resume = False
+        self._send_char(p.CMD_RESUME)
+        self.firmbuf_used = 0
+        pos = list(self._status["pos"])
+        self._status = p.new_status(self._appver)
+        self._status["serial"] = True
+        self._status["pos"] = pos
+        self._backoff_keys = keys
+        self._backoff_steps = 0
+        self._backoff_skip = 0
+        self.request_status = 1
+        self._job_active = True
+        self._job_kind = "backoff"
+        self._tx_emptied = True
+        self._ready_streak = 0
+
+    def _backoff_frame(self, frame: dict, stops: set[str]) -> None:
+        """One step of the back-off: done once two ready frames show the switch released."""
+        if stops - p.LIMIT_STOP_KEYS:
+            self._job_active = False  # some other error: give up, leave it to the operator
+            return
+        if not frame["ready"]:
+            self._ready_streak = 0
+            return
+        if self._backoff_skip:  # this frame may predate the last step: wait for a fresh one
+            self._backoff_skip -= 1
+            return
+        if not stops & set(self._backoff_keys):
+            self._ready_streak += 1
+            if self._ready_streak >= READY_FRAMES_TO_FINISH:
+                self._job_active = False
+            return
+        self._ready_streak = 0
+        if self._backoff_steps >= BACKOFF_MAX_STEPS:
+            log.error("limit back-off: switch still pressed after %d mm", self._backoff_steps)
+            self._job_active = False
+            return
+        target = list(frame["pos"][:2])
+        for k in self._backoff_keys:
+            axis, sign = _AWAY[k]
+            target[axis] += sign * BACKOFF_STEP_MM
+        self._backoff_steps += 1
+        self._backoff_skip = 1
+        # written now, not queued: frames still carrying the switch flag clear tx_buffer
+        data = p.double_bytes(encode([ops_mod.SetIntensity(0), ops_mod.SetFeedrate(BACKOFF_FEED),
+                                      ops_mod.Absolute(), ops_mod.Move(target[0], target[1])]))
+        assert self.device is not None
+        try:
+            if self.device.write(data) == len(data):
+                self.firmbuf_used += len(data) // 2
+        except TransportTimeout:
+            log.error("serial write timeout during limit back-off")
+
+    def homing_in_progress(self) -> bool:
+        with self.lock:
+            return self._job_active and self._job_kind == "homing"
+
+    def _start_homing(self) -> None:
+        """RESUME (harmless when not stopped) then the homing command, both written now.
+
+        The homing byte goes straight to the port rather than through tx_buffer: while a
+        switch is still pressed every status frame carries its flag, and each such frame
+        empties tx_buffer (stop-mode housekeeping), which could drop a queued homing byte.
+        """
+        assert self.device is not None
+        self._last_recovery = "homing"
+        self.tx_buffer = bytearray()
+        self.tx_pos = 0
+        self.job_size = 0
+        self._paused = False
+        self.request_resume = False
+        self._send_char(p.CMD_RESUME)
+        self.firmbuf_used = 0  # a resume resets the firmware's rx buffer
+        self._status = p.new_status(self._appver)
+        self._status["serial"] = True
+        try:
+            sent = self.device.write(p.double_bytes(bytes((p.CMD_HOMING,))))
+        except TransportTimeout:
+            sent = 0
+        if sent == 2:
+            self.firmbuf_used += 1
+        else:
+            log.error("serial write of the homing command failed")
+        self.request_status = 1
+        self._job_active = True
+        self._job_kind = "homing"
+        self._tx_emptied = True
+        self._ready_streak = 0
 
     def air_assist(self, on: bool) -> None:
         with self.lock:

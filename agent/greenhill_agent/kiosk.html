@@ -30,6 +30,20 @@
   .blockers { color: var(--warn); margin: 8px 0 0; padding-left: 20px; }
   .msg { min-height: 1.4em; }
   .msg.err { color: #ff9b9b; white-space: pre-wrap; }
+  .msg.warn { color: #ffe08a; white-space: pre-wrap; }
+  .jobbtns { display: grid; gap: 8px; flex: none; }
+  .jobbtns .small { white-space: nowrap; }
+  #trace:not(:disabled) { background: #1d5d8a; }
+  .fitwarn { margin-top: 8px; padding: 8px 12px; border-radius: 10px; background: #4d3d00; color: #ffe08a; font-size: 16px; }
+  .fitwarn.bad { background: #5a1414; color: #ffb3b3; }
+  .tile .edit { flex: none; }
+  #recover { background: var(--warn); color: #111; font-weight: 800; margin-top: 8px; }
+  .bedinfo { font-size: 15px; color: var(--muted); }
+  #initbed { background: #26303a; border: 2px solid var(--line); }
+  #modal { position: fixed; inset: 0; z-index: 80; background: rgba(0,0,0,.65); display: grid; place-items: center; }
+  #modal .box { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 24px; max-width: 520px; display: grid; gap: 18px; font-size: 20px; }
+  #modal .row { justify-content: flex-end; }
+  #modal-ok { background: var(--go); padding: 12px 22px; font-weight: 800; }
   progress { width: 100%; height: 22px; }
   table { width: 100%; border-collapse: collapse; }
   td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line); vertical-align: top; font-size: 16px; }
@@ -132,6 +146,7 @@
       <div id="progress-wrap" hidden><progress id="progress" max="1" value="0"></progress></div>
       <ul id="blockers" class="blockers"></ul>
       <div id="msg" class="msg"></div>
+      <button class="small" id="recover" hidden title="Clear the stop and get the head off the limit switch">Recover from limit switch</button>
     </section>
 
     <section class="panel" id="queue-panel">
@@ -188,12 +203,20 @@
           <button data-step="1">1 mm</button><button data-step="10" aria-pressed="true">10 mm</button><button data-step="50">50 mm</button>
         </div>
         <button class="stopbtn" id="stop2">STOP</button>
+        <div class="bedinfo" id="bedinfo"></div>
+        <button class="small" id="initbed" title="Measure the bed between the limit switches">Initialize bed</button>
       </div>
     </div>
   </section>
   <p class="muted" id="keyhint"></p>
 </main>
 <div id="pop" hidden><img alt=""></div>
+<div id="modal" hidden role="dialog" aria-modal="true">
+  <div class="box">
+    <div id="modal-text"></div>
+    <div class="row"><button class="small" id="modal-cancel">Cancel</button><button id="modal-ok">OK</button></div>
+  </div>
+</div>
 <div id="slot" hidden></div>
 <script>
 "use strict";
@@ -212,11 +235,29 @@ async function post(path) {
   } catch (e) { showMsg("Agent not responding: " + e, true); return null; }
 }
 
-function showMsg(text, isErr) {
+function showMsg(text, isErr, isWarn) {
   const el = document.getElementById("msg");
   el.textContent = text || "";
-  el.className = "msg" + (isErr ? " err" : "");
+  el.className = "msg" + (isErr ? " err" : isWarn ? " warn" : "");
 }
+
+// Confirm dialog (not window.confirm: big buttons, and the Start key is ignored while it's open)
+function confirmBox(text, okLabel) {
+  return new Promise((resolve) => {
+    const modal = document.getElementById("modal");
+    document.getElementById("modal-text").textContent = text;
+    document.getElementById("modal-ok").textContent = okLabel || "OK";
+    modal.hidden = false;
+    const done = (v) => { modal.hidden = true; resolve(v); };
+    document.getElementById("modal-ok").onclick = (e) => { e.currentTarget.blur(); done(true); };
+    document.getElementById("modal-cancel").onclick = (e) => { e.currentTarget.blur(); done(false); };
+  });
+}
+const modalOpen = () => !document.getElementById("modal").hidden;
+
+// "Edit this job": the website editor in this same window (kiosk-mode Edge may block popups).
+// It comes back to /?load=<id of the edited copy>.
+function openEditor(url) { if (url) location.href = url; }
 
 function esc(s) {
   return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -269,9 +310,17 @@ function render(s) {
   pause.disabled = !running;
   pause.textContent = s.run_state === "paused" ? "RESUME" : "PAUSE";
   document.getElementById("home").disabled = running || !m.connected;
-  if (s.message) showMsg(s.message, s.message_is_error);
+  if (s.message) showMsg(s.message, s.message_is_error, s.message_is_warning);
+  document.getElementById("recover").hidden = !s.recover_available;
 
   if (!gesture) renderDrop(s);
+  const tr = document.getElementById("trace");
+  if (tr) {
+    tr.disabled = s.trace_blockers.length > 0;
+    tr.title = s.trace_blockers.length ? s.trace_blockers.join("; ")
+      : "Move the head around the cut (laser off) to check the material covers it";
+    tr.textContent = s.activity === "trace" ? "Tracing…" : s.traced ? "✓ Traced: trace again" : "Trace boundary";
+  }
   if (!gesture && !(openTile && openTile.closest("#queue"))) renderQueue(s);
   renderMove(s);
   document.getElementById("keyhint").textContent =
@@ -279,7 +328,7 @@ function render(s) {
 }
 
 function renderDrop(s) {
-  const key = JSON.stringify([s.job && s.job.id, s.run_state]);
+  const key = JSON.stringify([s.job && s.job.id, s.run_state, s.job && [s.job.fit_warning, s.job.too_big, s.job.shift, s.job.note]]);
   if (key === dropKey) return;
   dropKey = key;
   const drop = document.getElementById("drop");
@@ -298,12 +347,23 @@ function renderDrop(s) {
       `<div style="flex:1;min-width:0"><div style="font-size:24px;font-weight:800">${esc(j.name)}</div>` +
       (j.submitted_by ? `<div>from ${esc(j.submitted_by)}</div>` : "") +
       `<div class="muted" style="font-size:15px">about ${esc(j.est_time)} · air assist ${j.air_assist ? "on" : "off"}` +
-      (b ? ` · area ${b[0].toFixed(0)},${b[1].toFixed(0)} to ${b[2].toFixed(0)},${b[3].toFixed(0)} mm` : "") + `</div></div>` +
-      (s.run_state === "idle" ? `<button class="small" id="unload" title="Put it back in the queue">✕ Unload</button>` : "") +
-    `</div><table style="margin-top:8px">${passes}</table>` +
+      (b ? ` · area ${b[0].toFixed(0)},${b[1].toFixed(0)} to ${b[2].toFixed(0)},${b[3].toFixed(0)} mm` : "") + `</div>` +
+      (j.note ? `<div class="note">⚠ ${esc(j.note)}</div>` : "") + `</div>` +
+      `<div class="jobbtns">` +
+        (s.run_state === "idle" ? `<button class="small" id="unload" title="Put it back in the queue">✕ Unload</button>` : "") +
+        `<button class="small" id="trace" disabled>Trace boundary</button>` +
+        (j.edit_url && s.run_state === "idle" ? `<button class="small" id="editjob" title="Open it in the editor on the website">✎ Edit this job</button>` : "") +
+      `</div>` +
+    `</div>` +
+    (j.too_big ? `<div class="fitwarn bad">${esc(j.too_big)}</div>` : "") +
+    (j.fit_warning ? `<div class="fitwarn">${esc(j.fit_warning)}</div>` : "") +
+    `<table style="margin-top:8px">${passes}</table>` +
     j.warnings.map(w => `<div class="blockers">${esc(w)}</div>`).join("");
   const un = document.getElementById("unload");
   if (un) un.onclick = (e) => { e.currentTarget.blur(); post("/api/unload"); };
+  document.getElementById("trace").onclick = (e) => { e.currentTarget.blur(); post("/api/trace"); };
+  const ed = document.getElementById("editjob");
+  if (ed) ed.onclick = (e) => { e.currentTarget.blur(); openEditor(j.edit_url); };
 }
 
 function tileHtml(j, opts) {
@@ -317,6 +377,7 @@ function tileHtml(j, opts) {
       `<div class="info"><div class="name">${esc(j.name)}</div><div class="meta">${meta}</div>` +
       (j.error ? `<div class="msg err" style="font-size:15px">${esc(j.error)}</div>` : "") +
       (j.note ? `<div class="note">⚠ ${esc(j.note)}</div>` : "") + `</div>` +
+      (!opts.archive && j.edit_url ? `<button class="small edit" data-edit="${esc(j.edit_url)}" title="Open it in the editor on the website">✎ Edit</button>` : "") +
       (opts.archive ? `<span class="state ${esc(j.status)}">${esc(j.status === "done" ? "Done" : j.status === "failed" ? "Failed" : "Canceled")}</span>` : "") +
       `<span class="grip" title="${opts.archive ? "Drag into the queue to run again" : "Drag into the green box"}">⠿</span>` +
     `</div></li>`;
@@ -380,6 +441,9 @@ function closeOpen(except) {
 document.addEventListener("pointerdown", (e) => { if (!e.target.closest(".wrap")) closeOpen(); });
 
 function wireTiles(list, kind) {
+  list.querySelectorAll("[data-edit]").forEach(btn => btn.onclick = (e) => {
+    e.stopPropagation(); e.currentTarget.blur(); openEditor(btn.dataset.edit);
+  });
   list.querySelectorAll("[data-del]").forEach(btn => btn.onclick = async (e) => {
     e.stopPropagation();
     const id = btn.dataset.del;
@@ -542,7 +606,8 @@ function renderMove(s) {
   for (const id of ["bedrect", "cut"]) { const el = document.getElementById(id); el.setAttribute("width", bw); el.setAttribute("height", bh); }
   map.classList.toggle("off", !ok);
   const grid = document.getElementById("grid");
-  if (!grid.childElementCount) {
+  if (grid.dataset.bed !== `${bw}x${bh}`) {  // the bed changes after Initialize bed
+    grid.dataset.bed = `${bw}x${bh}`;
     let d = "";
     for (let x = 100; x < bw; x += 100) d += `M${x} 0V${bh}`;
     for (let y = 100; y < bh; y += 100) d += `M0 ${y}H${bw}`;
@@ -569,6 +634,13 @@ function renderMove(s) {
   tc.setAttribute("aria-pressed", String(showCut));
   document.querySelectorAll("[data-jog]").forEach(btn => { btn.disabled = !ok; });
   document.getElementById("jobcorner").disabled = !ok || !b;
+  const cal = s.bed_calibration;
+  document.getElementById("bedinfo").textContent = cal
+    ? `Bed ${cal.width_mm} × ${cal.height_mm} mm, measured ${new Date(cal.calibrated_at).toLocaleDateString([], { year: "numeric", month: "short", day: "numeric" })}`
+    : `Bed ${bw} × ${bh} mm (not measured yet: press Initialize bed)`;
+  const ib = document.getElementById("initbed");
+  ib.disabled = !ok || !!s.activity;
+  ib.textContent = s.activity === "calibrate" ? "Initializing…" : "Initialize bed";
 }
 
 function bedPoint(e) {
@@ -642,6 +714,11 @@ bind("pause", () => post(state && state.run_state === "paused" ? "/api/resume" :
 bind("stop", () => post("/api/stop"));
 bind("stop2", () => post("/api/stop"));
 bind("home", () => post("/api/home"));
+bind("recover", () => post("/api/recover"));
+bind("initbed", async () => {
+  if (await confirmBox("The head will travel to the far ends of the bed. Clear the bed and close the lid.", "Initialize bed"))
+    post("/api/initialize-bed");
+});
 bind("refresh", async () => {
   const btn = document.getElementById("refresh");
   btn.disabled = true; btn.textContent = "Refreshing…";
@@ -657,13 +734,25 @@ function isStartKey(e) { return state && state.start_keys.includes(e.code); }
 window.addEventListener("keydown", (e) => {
   if (!isStartKey(e)) return;
   e.preventDefault(); e.stopPropagation();
-  if (e.repeat) return;
+  if (e.repeat || modalOpen()) return;
   const now = Date.now();
   if (now - lastStartKey < 1500) return;  // debounce a bouncy switch
   lastStartKey = now;
   if (!document.getElementById("start").disabled) post("/api/start");
 }, true);
 window.addEventListener("keyup", (e) => { if (isStartKey(e)) { e.preventDefault(); e.stopPropagation(); } }, true);
+
+// Back from the website editor: /?load=<job id> loads the edited copy (if it's queued),
+// then the parameter is dropped so a reload doesn't load it again.
+(function loadFromUrl() {
+  const params = new URLSearchParams(location.search);
+  const id = params.get("load");
+  if (!id) return;
+  params.delete("load");
+  history.replaceState(null, "", location.pathname + (params.toString() ? "?" + params : ""));
+  dropKey = ""; queueKey = "";
+  post("/api/load/" + encodeURIComponent(id));
+})();
 
 poll();
 setInterval(poll, 500);

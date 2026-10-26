@@ -97,6 +97,18 @@ def create_app(agent: Agent) -> FastAPI:
     def home() -> JSONResponse:
         return act(agent.home)
 
+    @app.post("/api/trace")
+    def trace() -> JSONResponse:
+        return act(agent.trace_boundary)
+
+    @app.post("/api/recover")
+    def recover() -> JSONResponse:
+        return act(agent.recover)
+
+    @app.post("/api/initialize-bed")
+    def initialize_bed() -> JSONResponse:
+        return act(agent.initialize_bed)
+
     @app.post("/api/jog")
     def jog(dx: float = 0.0, dy: float = 0.0) -> JSONResponse:
         return act(agent.jog, dx, dy)
