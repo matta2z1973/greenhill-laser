@@ -3,6 +3,10 @@ rem Keeps the agent running: if it exits (crash, USB unplugged at a bad moment),
 cd /d "%~dp0..\.."
 rem write log lines as they happen (Python buffers output that goes to a file)
 set PYTHONUNBUFFERED=1
+rem leftover Python 2.7 settings from the old app must not leak into Python 3
+set PYTHONPATH=
+set PYTHONHOME=
+set PYTHONNOUSERSITE=1
 :loop
 echo [%date% %time%] starting agent >> logs\agent.log
 .venv\Scripts\python -m greenhill_agent run >> logs\agent.log 2>&1

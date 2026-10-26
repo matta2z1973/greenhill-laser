@@ -6,6 +6,14 @@ cd /d "%~dp0..\.."
 echo Installing the Greenhill Laser agent in %CD%
 echo.
 
+rem PCs that ran the old Python 2.7 app often have PYTHONPATH/PYTHONHOME pointing into
+rem C:\Python27, which breaks Python 3's pip ("No module named pip._internal"). Ignore them here.
+if defined PYTHONPATH echo Note: ignoring PYTHONPATH=%PYTHONPATH% ^(left over from Python 2.7^)
+if defined PYTHONHOME echo Note: ignoring PYTHONHOME=%PYTHONHOME% ^(left over from Python 2.7^)
+set PYTHONPATH=
+set PYTHONHOME=
+set PYTHONNOUSERSITE=1
+
 where py >nul 2>nul
 if errorlevel 1 (
   echo Python 3 was not found. Install Python 3.12 or newer from https://www.python.org/downloads/
@@ -21,9 +29,21 @@ if errorlevel 1 (
   exit /b 1
 )
 
+echo Using:
+py -3 -c "import sys; print(' ', sys.version.split()[0], sys.executable)"
+
+rem A failed earlier attempt can leave a .venv without a working pip: start it over.
+if exist .venv (
+  .venv\Scripts\python -m pip --version >nul 2>nul
+  if errorlevel 1 (
+    echo The existing .venv is broken ^(no working pip^); rebuilding it...
+    rmdir /s /q .venv
+  )
+)
 if not exist .venv (
   py -3 -m venv .venv || goto :failed
 )
+.venv\Scripts\python -m pip --version >nul 2>nul || .venv\Scripts\python -m ensurepip --upgrade || goto :failed
 .venv\Scripts\python -m pip install --upgrade pip || goto :failed
 .venv\Scripts\python -m pip install -e . || goto :failed
 
