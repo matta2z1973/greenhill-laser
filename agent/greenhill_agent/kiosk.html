@@ -40,9 +40,9 @@
   #recover { background: var(--warn); color: #111; font-weight: 800; margin-top: 8px; }
   .bedinfo { font-size: 15px; color: var(--muted); }
   #initbed { background: #26303a; border: 2px solid var(--line); }
-  .fw { border-top: 1px solid var(--line); padding-top: 10px; display: grid; gap: 8px; font-size: 15px; }
-  .fw select, .fw input { font: inherit; background: #26303a; color: var(--text); border: 2px solid var(--line); border-radius: 10px; padding: 6px 8px; color-scheme: dark; }
-  #fwlog { max-height: 220px; overflow: auto; background: #0c0f12; border-radius: 8px; padding: 8px; font: 13px/1.35 Consolas, monospace; white-space: pre-wrap; margin: 0; }
+  .fw { border-top: 1px solid var(--line); padding-top: 10px; display: grid; gap: 8px; font-size: 15px; min-width: 0; }
+  .fw select, .fw input { font: inherit; background: #26303a; color: var(--text); border: 2px solid var(--line); border-radius: 10px; padding: 6px 8px; color-scheme: dark; width: 100%; min-width: 0; }
+  #fwlog { max-height: 220px; overflow: auto; background: #0c0f12; border-radius: 8px; padding: 8px; font: 13px/1.35 Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
   #modal { position: fixed; inset: 0; z-index: 80; background: rgba(0,0,0,.65); display: grid; place-items: center; }
   #modal .box { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 24px; max-width: 520px; display: grid; gap: 18px; font-size: 20px; }
   #modal .row { justify-content: flex-end; }
@@ -108,7 +108,8 @@
   #pop img { display: block; width: min(520px, 80vw); height: auto; max-height: 420px; object-fit: contain; }
 
   /* move tab */
-  .move { display: grid; grid-template-columns: 1fr auto; gap: 20px; align-items: start; }
+  /* capped side column: wide firmware controls must not squeeze the bed map */
+  .move { display: grid; grid-template-columns: minmax(0, 1fr) minmax(240px, 320px); gap: 20px; align-items: start; }
   #bedmap { width: 100%; height: auto; display: block; cursor: crosshair; border-radius: 8px; touch-action: manipulation; }
   #bedmap.off { cursor: not-allowed; opacity: .5; }
   .pad { display: grid; grid-template-columns: repeat(3, 64px); grid-template-rows: repeat(3, 64px); gap: 8px; }
@@ -117,7 +118,7 @@
   .steps { display: flex; gap: 6px; margin-top: 12px; }
   .steps button { background: #26303a; padding: 6px 10px; font-size: 15px; border: 2px solid transparent; }
   .steps button[aria-pressed="true"] { border-color: #9cd1ff; background: #173a5c; }
-  .side { display: grid; gap: 12px; }
+  .side { display: grid; gap: 12px; min-width: 0; }
   .stopbtn { font-size: 26px; font-weight: 800; padding: 18px; }
 
   @media (max-width: 900px) { .control { grid-template-columns: 1fr 1fr 1fr; } #drop { grid-column: 1 / -1; } .big { min-height: 110px; font-size: 28px; } }
