@@ -19,6 +19,7 @@ RX_BUFFER_SIZE = 256  # ring buffer holds at most 255 bytes
 # 1220 x 610 bed. "Initialize bed" measures the X2/Y2 positions.
 DEFAULT_TRAVEL = (1226.0, 616.0)
 HOME_OFFSET = 5.0
+HARD_STOP_PAST = 5.0  # mm past a switch where the frame stops the carriage
 _PRESSED_EPS = 1e-9
 
 
@@ -50,6 +51,12 @@ class SimulatedDriveboard:
         # so the head can simply move away (report version >= 26 with it).
         self.direction_aware_limits = direction_aware_limits
         self.port = "SIM"
+        # Hardware faults for tests: switches someone is holding down by hand, and dead
+        # switches (unplugged, or the carriage misses them) that never report or stop the
+        # head, which then runs into the frame HARD_STOP_PAST mm further on.
+        self.hand_pressed: set[str] = set()
+        self.dead_switches: set[str] = set()
+        self.crashes: list[str] = []  # dead switches the head ran into the frame past
         self.door_open = False
         self.chiller_off = False
         self.hold = False  # True = machine stalls (never consumes), for flow-control tests
@@ -196,7 +203,15 @@ class SimulatedDriveboard:
             out.append("y1")
         if y >= lim["y2"] - _PRESSED_EPS:
             out.append("y2")
-        return out
+        out += [k for k in sorted(self.hand_pressed) if k not in out]
+        return [k for k in out if k not in self.dead_switches]
+
+    def press(self, key: str) -> None:
+        """Someone presses a limit switch by hand (it reports, and blocks motion, like real)."""
+        self.hand_pressed.add(key)
+
+    def release(self, key: str) -> None:
+        self.hand_pressed.discard(key)
 
     def _move(self, dest: list[float]) -> list[float]:
         """Move the head toward dest; stop at the first switch on the way (stepper.c checks
@@ -214,14 +229,21 @@ class SimulatedDriveboard:
             t_hit, key = 1.0, None
             for axis, lo, hi in ((0, "x1", "x2"), (1, "y1", "y2")):
                 a, b = start[axis], dest[axis]
-                if b >= self.limits[hi] and b != a:
-                    t, k = (self.limits[hi] - a) / (b - a), hi
-                elif b <= self.limits[lo] and b != a:
-                    t, k = (self.limits[lo] - a) / (b - a), lo
+                # a dead switch never trips: the frame stops the carriage a little further on
+                hi_at = self.limits[hi] + (HARD_STOP_PAST if hi in self.dead_switches else 0)
+                lo_at = self.limits[lo] - (HARD_STOP_PAST if lo in self.dead_switches else 0)
+                if b >= hi_at and b != a:
+                    t, k = (hi_at - a) / (b - a), hi
+                elif b <= lo_at and b != a:
+                    t, k = (lo_at - a) / (b - a), lo
                 else:
                     continue
                 if t < t_hit or key is None:
                     t_hit, key = t, k
+            if key is not None and key in self.dead_switches:
+                self.pos = [s + (e - s) * t_hit for s, e in zip(start, dest)]
+                self.crashes.append(key)  # no stop, no flag: exactly the real failure
+                return self.pos
             if key is not None:
                 self.pos = [s + (e - s) * t_hit for s, e in zip(start, dest)]
                 self.state.target = list(self.pos)  # firmware syncs its target on a stop

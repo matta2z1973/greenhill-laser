@@ -10,11 +10,7 @@ export function Logo() {
       <span className="grid h-8 w-8 place-items-center rounded-lg bg-teal-700 text-white">
         <Icon name="laser" className="h-5 w-5" />
       </span>
-      <span className="hidden text-sm font-semibold leading-tight sm:block">
-        Greenhill
-        <br />
-        <span className="font-normal text-stone-500">Laser</span>
-      </span>
+      <span className="hidden text-sm font-semibold leading-tight sm:block">Lasersaur</span>
     </Link>
   );
 }

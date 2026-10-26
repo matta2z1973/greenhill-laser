@@ -25,6 +25,9 @@ class KioskConfig:
     # Off by default (teacher's choice): Start is the on-screen button only. Set e.g. ["F13"]
     # in profile.local.json for a USB arcade button that sends that key.
     start_keys: list[str] = field(default_factory=list)
+    # The kiosk's own Edge profile (start-laser.bat: --user-data-dir), relative to agent/.
+    # The Close button ends only Edge processes started with exactly this folder.
+    browser_profile_dir: str = "kiosk-browser"
 
 
 @dataclass
@@ -72,9 +75,14 @@ class MachineProfile:
     # "Initialize bed": per axis, travel at seekrate to this fraction of the bed size above,
     # then creep at this fraction of seekrate until the far switch trips (searching up to
     # bed_init_overrun_mm past the bed). The measured travel minus the margin is the bed.
-    bed_init_fast_fraction: float = 0.8
-    bed_init_creep_fraction: float = 0.1
-    bed_init_overrun_mm: float = 100.0
+    # The overrun is small on purpose: if a switch fails anyway, the head stops at most this
+    # far past the nominal edge (it was 100 mm until a dead switch let the X axis reach the
+    # frame). Each far switch is also checked by hand before the head moves toward it.
+    bed_init_fast_fraction: float = 0.9
+    # 5 % of seekrate (300 mm/min at 6000): slow enough that a switch the carriage misses
+    # means a gentle bump at the frame, not a crash (was 10 %).
+    bed_init_creep_fraction: float = 0.05
+    bed_init_overrun_mm: float = 20.0
     bed_margin_mm: float = 2.0
     kiosk: KioskConfig = field(default_factory=KioskConfig)
     job_source: JobSourceConfig = field(default_factory=JobSourceConfig)

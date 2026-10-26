@@ -15,3 +15,6 @@ agent/logs/
 
 # firmware build output (firmware/build.py)
 firmware/build/
+
+# the kiosk's own Edge profile (scripts/windows/start-laser.bat)
+agent/kiosk-browser/

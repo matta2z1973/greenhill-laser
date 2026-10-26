@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Greenhill Laser",
+  title: "Lasersaur",
   description: "Design editor for the Greenhill School laser cutter",
 };
 

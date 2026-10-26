@@ -36,6 +36,12 @@ def simulated_flash_runner(cmd: list[str], on_line) -> int:  # type: ignore[no-u
     return 0
 
 
+def quiet_http_logs() -> None:
+    """httpx logs every request at INFO (2-3 per queue poll), drowning the machine events."""
+    for name in ("httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.WARNING)
+
+
 def build_machine(profile: MachineProfile, simulate: bool):  # -> Machine
     from .driveboard.driver import ConnectError, DriveboardMachine, find_controller
 
@@ -239,6 +245,7 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    quiet_http_logs()
     return args.fn(args)
 
 

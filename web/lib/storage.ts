@@ -158,6 +158,6 @@ export function loadDraft(): Scene | null {
 /** Parse a scene from a file the user picked. */
 export function parseSceneJson(text: string): Scene {
   const v = toScene(JSON.parse(text));
-  if (!v) throw new Error("That file isn't a saved Greenhill Laser design.");
+  if (!v) throw new Error("That file isn't a saved Lasersaur design.");
   return v;
 }

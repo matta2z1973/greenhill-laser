@@ -101,6 +101,8 @@ class DriveboardMachine(Machine):
         self._parser = p.StatusParser()
         self._status = p.new_status(appver)
 
+        self._logged_stops: set[str] = set()  # for the change detector in _log_changes
+        self._logged_fw: str | None = None
         self._job_active = False
         self._job_kind = "job"  # "job" (run()), "homing" or "backoff" (recover_from_limit)
         self._last_recovery = "homing"
@@ -134,7 +136,7 @@ class DriveboardMachine(Machine):
         except Exception:
             dev.close()
             raise
-        log.info("Controller says hello")
+        log.info("connected on %s (controller says hello)", getattr(dev, "port", "?"))
         with self.lock:
             self.device = dev
             self._status = p.new_status(self._appver)
@@ -153,6 +155,8 @@ class DriveboardMachine(Machine):
         self._thread = None
         with self.lock:
             if self.device is not None:
+                log.info("closing the serial port %s", getattr(self.device, "port", "?"))
+                self._logged_stops, self._logged_fw = set(), None
                 try:
                     self.device.reset_output_buffer()
                     self.device.reset_input_buffer()
@@ -170,7 +174,8 @@ class DriveboardMachine(Machine):
             self._sleep(POLL_INTERVAL)
 
     def _disconnected(self, why: str) -> None:
-        log.error("serial got disconnected: %s", why)
+        log.error("disconnected from %s: %s", getattr(self.device, "port", "?"), why)
+        self._logged_stops, self._logged_fw = set(), None
         self._stop_thread = True
         self._status["serial"] = False
         self._status["ready"] = False
@@ -234,11 +239,33 @@ class DriveboardMachine(Machine):
         assert self.device is not None
         self.device.reset_output_buffer()
 
+    def _log_changes(self, frame: dict) -> None:
+        """One log line per change, not per frame: limit switches pressed/released, stop
+        codes set/cleared (with the head position), and the firmware version."""
+        x, y = frame["pos"][0], frame["pos"][1]
+        now = set(frame["stops"])
+        for k in sorted(now - self._logged_stops):
+            if k in p.LIMIT_STOP_KEYS:
+                log.info("limit %s pressed at x=%.2f y=%.2f", k.upper(), x, y)
+            else:
+                log.warning("firmware stop: %s at x=%.2f y=%.2f", p.STOP_MESSAGES.get(k, k), x, y)
+        for k in sorted(self._logged_stops - now):
+            if k in p.LIMIT_STOP_KEYS:
+                log.info("limit %s released at x=%.2f y=%.2f", k.upper(), x, y)
+            else:
+                log.info("firmware stop cleared: %s", p.STOP_MESSAGES.get(k, k))
+        self._logged_stops = now
+        fw = frame.get("firmver")
+        if fw and fw != self._logged_fw:
+            self._logged_fw = fw
+            log.info("firmware %s on %s", fw, getattr(self.device, "port", "?"))
+
     def _on_frame(self, frame: dict) -> None:
         frame["paused"] = self._paused
         frame["serial"] = self.device is not None
         frame["appver"] = self._appver
         frame["progress"] = 1.0 if self.job_size == 0 else round(self.tx_pos / self.job_size, 3)
+        self._log_changes(frame)
         self._status = frame
         if not self._job_active:
             return

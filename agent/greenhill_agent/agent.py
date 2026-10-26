@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 import hmac
+from pathlib import Path
 import logging
 import threading
 import time
@@ -23,15 +24,20 @@ from .driveboard.protocol import LIMIT_STOP_KEYS, STOP_MESSAGES
 from .firmware import FirmwareError, FirmwareStore, Runner, subprocess_runner
 from .fit import fit_to_bed, shift_job
 from .jobsource import JobSource, JobSourceError, RemoteFlags
+from .kiosk_browser import KioskBrowser
 from .preview import bed_svg, job_bounds, thumbnail_svg
 from .machine import Machine, MachineStatus, limit_names
 from .ops import Absolute, Move, SetFeedrate, SetIntensity
-from .profile import MachineProfile
+from .profile import AGENT_DIR, MachineProfile
 
 REPLACED_NOTE = "Replaced by an edited copy"  # set by public.staff_replace_job
 PIN_MAX_FAILURES = 5  # wrong firmware PINs allowed per PIN_WINDOW seconds
 PIN_WINDOW = 300.0
 RESTORE_VERSION = "18.07"
+# Limit-switch lights on the kiosk. Home is X1/Y1: the firmware homes toward -X then -Y,
+# the back-left corner (y grows toward the front of the bed).
+SWITCH_LABELS = {"x1": "left X1", "x2": "right X2", "y1": "back Y1", "y2": "front Y2"}
+_FAR_SWITCH = {"x2": "right-hand X2", "y2": "front Y2"}
 
 log = logging.getLogger(__name__)
 
@@ -99,7 +105,9 @@ class Agent:
                  calibration: CalibrationStore | None = None, init_poll: float = 0.05,
                  publish_bed_size: bool = True, firmware: FirmwareStore | None = None,
                  firmware_runner: Runner | None = None,
-                 firmware_reconnect_timeout: float = 30.0) -> None:
+                 firmware_reconnect_timeout: float = 30.0,
+                 switch_check_timeout: float = 60.0,
+                 kiosk_browser: KioskBrowser | None = None) -> None:
         self.machine = machine
         # False for --simulate: a simulated bed must never become the live site's bed size
         self.publish_bed_size = publish_bed_size
@@ -121,6 +129,14 @@ class Agent:
         self._last_motion: str | None = None  # "job" or "manual": what was moving last
         self._abort_init = threading.Event()
         self._bed_thread: threading.Thread | None = None
+        self._switch_check_timeout = switch_check_timeout
+        self._init_prompt: dict[str, Any] | None = None  # "press the X2 switch by hand" etc.
+        self._init_error: str | None = None  # shown big and red until the next Initialize bed
+        self._init_canceled = False
+        self.kiosk_browser = kiosk_browser or KioskBrowser(
+            AGENT_DIR / self.profile.kiosk.browser_profile_dir
+            if not Path(self.profile.kiosk.browser_profile_dir).is_absolute()
+            else Path(self.profile.kiosk.browser_profile_dir))
         # firmware update (kiosk, teacher PIN)
         self.firmware_error: str | None = None
         if firmware is None:
@@ -178,6 +194,8 @@ class Agent:
             st = self.machine.status()
             if st.connected != self._was_connected:
                 self._was_connected = st.connected
+                log.info("machine %s (port %s)", "connected" if st.connected else "disconnected",
+                         self.machine.port or self.profile.serial_port or "auto")
                 self._homed = self._seen_clean = self._limit_active = False
                 if self._activity in ("home", "recover", "trace"):
                     self._activity = None
@@ -291,6 +309,7 @@ class Agent:
                 self._finish_failed(f"Machine stopped: {reason}")
             else:
                 job_name = loaded.compiled.name
+                log.info("job finished: %s %r", loaded.id, job_name)
                 self._quietly(self.source.mark_done, loaded.id)
                 self.state = AgentState(message=f'Finished "{job_name}"',
                                         failed_loads=self.state.failed_loads)
@@ -324,6 +343,7 @@ class Agent:
         "this job is broken" (limit and firmware errors still fail it)."""
         self.machine.stop()
         loaded = self.state.loaded
+        log.warning("job stopped: %s: %s", loaded.id if loaded else "-", reason)
         # progress counts bytes sent to the firmware, which runs ahead of the head; only quote
         # it when part of the job was never sent
         pct = round(max(0.0, min(progress, 1.0)) * 100)
@@ -339,6 +359,7 @@ class Agent:
 
     def _finish_failed(self, reason: str) -> None:
         loaded = self.state.loaded
+        log.error("job failed: %s: %s", loaded.id if loaded else "-", reason)
         if loaded is not None:
             self._quietly(self.source.mark_failed, loaded.id, reason)
         self.state = AgentState(message=reason, message_is_error=True,
@@ -414,6 +435,9 @@ class Agent:
             self.state.loaded = loaded
             self._queue_cache = [q for q in self._queue_cache if q["id"] != job_id]
             name = loaded.compiled.name
+            log.info("job loaded: %s %r%s%s", job_id, name,
+                     f" (moved by {loaded.summary['shift']})" if loaded.summary.get("shift") else "",
+                     " (too big)" if loaded.too_big else "")
             if loaded.too_big:
                 self._say(f'Loaded "{name}", but it is too big for the bed.', "error")
             elif loaded.summary.get("fit_warning"):
@@ -576,6 +600,7 @@ class Agent:
                 self.state.loaded = None
                 raise AgentError(f'"{loaded.compiled.name}" was canceled from the web app')
             self.machine.run(loaded.compiled.ops)
+            log.info("job started: %s %r", loaded.id, loaded.compiled.name)
             self.state.run_state = "running"
             self.state.message, self.state.message_is_error = f'Running "{loaded.compiled.name}"', False
             self._last_progress_report = self._clock()
@@ -802,10 +827,13 @@ class Agent:
     def initialize_bed(self) -> None:
         """Measure the travel to the X2 and Y2 switches (kiosk "Initialize bed").
 
-        Home; per axis travel at seek rate to bed_init_fast_fraction of the configured bed,
-        then creep until the far switch trips and read the position; clear the stop and
-        home (the homing cycle backs off a pressed switch). The travel minus bed_margin_mm
-        becomes the effective bed. Runs in a background thread; Stop aborts it.
+        Home; then per axis: the operator presses the far switch by hand and we wait to see
+        it in the status (never driving toward a switch nobody has seen work), wait for it
+        to be released and the lid closed, travel at seek rate to bed_init_fast_fraction of
+        the configured bed, creep until the switch trips and read the position, clear the
+        stop and home (the homing cycle backs off a pressed switch). The travel minus
+        bed_margin_mm becomes the effective bed. Runs in a background thread; Stop and the
+        prompt's Cancel abort it.
         """
         with self.lock:
             if self.state.run_state != "idle":
@@ -820,6 +848,9 @@ class Agent:
             if st.paused:
                 raise AgentError("Machine is paused")
             self._abort_init.clear()
+            self._init_error = None
+            self._init_prompt = None
+            self._init_canceled = False
             self._activity = "calibrate"
             self._last_motion = "manual"
             self._say("Initializing the bed: homing...")
@@ -847,10 +878,78 @@ class Agent:
                 raise AgentError("Bed initialization timed out; check the machine, then Home")
             time.sleep(self._init_poll)
 
+    def _init_wait_for(self, cond: Callable[[MachineStatus], bool], timeout: float) -> bool:
+        """Wait until cond(status) holds; False on timeout. Stop/Cancel abort."""
+        deadline = self._clock() + timeout
+        while True:
+            if self._abort_init.is_set():
+                raise _InitAborted()
+            st = self.machine.status()
+            if not st.connected:
+                raise AgentError("Lost the connection to the machine during bed initialization")
+            if cond(st):
+                return True
+            if self._clock() > deadline:
+                return False
+            time.sleep(self._init_poll)
+
+    def _prompt(self, switch: str, step: str, text: str) -> None:
+        log.info("bed init: hand check %s, waiting for: %s", switch.upper(), step)
+        with self.lock:
+            self._init_prompt = {"switch": switch, "step": step, "text": text,
+                                 "timeout_s": self._switch_check_timeout}
+            self._say("Initializing the bed: " + text, "warning")
+
+    def _init_check_switch(self, key: str) -> None:
+        """Before any motion toward a far switch: someone presses it by hand and we must see
+        it in the status frames, then it must be released and the lid closed again.
+
+        This is the guard against what happened on the real machine: a switch that never
+        reports lets the head drive into the frame. It runs in the bed-init sequence itself,
+        so it can't be skipped from the page.
+        """
+        name = _FAR_SWITCH[key]
+        label = key.upper()
+        t = self._switch_check_timeout
+        try:
+            self._prompt(key, "press", f"Press the {name} limit switch by hand now (open the lid "
+                         "if you need to). The head won't move until the switch is seen.")
+            if not self._init_wait_for(lambda st: key in st.stops, t):
+                raise AgentError(f"The {label} switch isn't being detected. Check that it's "
+                                 "connected and that the carriage presses it. Bed not initialized.")
+            self._prompt(key, "release", f"The {name} switch works. Now let go of it.")
+            if not self._init_wait_for(lambda st: key not in st.stops, t):
+                raise AgentError(f"The {label} switch still reads as pressed. Check it isn't stuck "
+                                 "or held down. Bed not initialized.")
+            if self.machine.status().door_open:
+                self._prompt(key, "lid", "Close the lid to carry on.")
+                if not self._init_wait_for(lambda st: not st.door_open, t):
+                    raise AgentError("The lid is still open. Bed not initialized.")
+        finally:
+            with self.lock:
+                self._init_prompt = None
+
+    def cancel_bed_init(self) -> None:
+        """The Cancel button on the bed-init prompt (Stop does the same)."""
+        with self.lock:
+            if self._activity != "calibrate":
+                raise AgentError("Bed initialization isn't running")
+            self._init_canceled = True
+            self._abort_init.set()
+            moving = self._init_prompt is None  # during a hand-check prompt nothing moves
+        if moving:
+            self.machine.stop()
+
     def _init_home(self, msg: str) -> None:
         self._init_msg(msg)
-        if not self.machine.home():
-            raise AgentError("The machine is busy; try Initialize bed again")
+        log.info("bed init: homing")
+        # a jog or move pressed just before Initialize may still be running: let it finish
+        deadline = time.monotonic() + 30.0
+        while not self.machine.home():
+            if self._abort_init.wait(0.1):
+                raise AgentError("Bed initialization was canceled")
+            if time.monotonic() > deadline:
+                raise AgentError("The machine is busy; try Initialize bed again")
         st = self._init_wait(180)
         if st.stops:
             reasons = ", ".join(STOP_MESSAGES.get(k, k) for k in sorted(st.stops))
@@ -869,7 +968,10 @@ class Agent:
         def at(v: float) -> Move:
             return Move(v, 0.0) if axis == 0 else Move(0.0, v)
 
+        self._init_check_switch(key)  # never drive toward a switch nobody has seen work
         self._init_msg(f"moving toward the {side} of the bed...")
+        log.info("bed init %s: fast move to %s=%.1f at %g mm/min", label, label.lower(), fast_to,
+                 p.seekrate)
         self.machine.run([Absolute(), SetIntensity(0), SetFeedrate(p.seekrate), at(fast_to)])
         st = self._init_wait(fast_to / p.seekrate * 60 + 60)
         if st.stops:
@@ -886,15 +988,21 @@ class Agent:
                 "The bed is smaller than the settings say, so nothing was saved. The head was "
                 "moved off the switch; check bed_width/bed_height in the profile.")
         self._init_msg(f"creeping toward the {label}2 limit switch...")
+        log.info("bed init %s: creep to %s=%.1f at %g mm/min, looking for %s", label,
+                 label.lower(), far, creep, key.upper())
         self.machine.run([SetIntensity(0), SetFeedrate(creep), at(far)])
         st = self._init_wait((far - fast_to) / creep * 60 + 60)
         if key in st.stops:
+            log.info("bed init %s: %s tripped at %s=%.2f", label, key.upper(), label.lower(),
+                     st.pos[axis])
             return float(st.pos[axis])
         if st.stops:
             reasons = ", ".join(STOP_MESSAGES.get(k, k) for k in sorted(st.stops))
             raise AgentError(f"The machine stopped during bed initialization: {reasons}")
-        raise AgentError(f"Didn't find the {label}2 limit switch within {p.bed_init_overrun_mm:g} "
-                         "mm past the bed edge in the settings. Check the switch and its wiring.")
+        raise AgentError(f"The {label}2 switch works by hand, but the carriage didn't press it "
+                         f"within {p.bed_init_overrun_mm:g} mm past the bed edge in the settings. "
+                         "Check where the switch sits and that the carriage reaches it. Bed not "
+                         "initialized; press Home.")
 
     def _bed_init_main(self) -> None:
         try:
@@ -905,6 +1013,8 @@ class Agent:
             self._init_home(f"Y2 switch at {ty:.1f} mm; clearing the stop and homing...")
             when = datetime.now(timezone.utc).replace(microsecond=0)
             cal = BedCalibration.from_measurement(tx, ty, when, self.profile.bed_margin_mm)
+            log.info("bed init done: switches at %.2f x %.2f mm, bed %g x %g mm", tx, ty,
+                     cal.width_mm, cal.height_mm)
             self.calibration.save(cal)
             if self.publish_bed_size:
                 self._quietly(self.source.publish_bed_size, cal.width_mm, cal.height_mm, when)
@@ -915,18 +1025,44 @@ class Agent:
                 self._say(f"Bed initialized: {cal.width_mm:g} x {cal.height_mm:g} mm usable "
                           f"(switches at {tx:.1f} x {ty:.1f} mm, {cal.margin_mm:g} mm kept clear).")
         except _InitAborted:
+            log.warning("bed init %s by the operator", "canceled" if self._init_canceled else "stopped")
             with self.lock:
                 self._activity = None
-                self._say("Bed initialization stopped. The bed size was not changed. Press Home "
+                self._init_prompt = None
+                what = "canceled" if self._init_canceled else "stopped"
+                self._say(f"Bed initialization {what}. The bed size was not changed. Press Home "
                           "before carrying on.", "warning")
         except Exception as e:
             if not isinstance(e, AgentError):
                 log.exception("bed initialization failed")
+            else:
+                log.error("bed init failed: %s", e)
             with self.lock:
                 self._activity = None
                 self._homed = False
                 self._limit_active = True  # we handled any switch ourselves
-                self._say(f"Bed initialization failed: {e}", "error")
+                self._init_prompt = None
+                self._init_error = f"Bed initialization failed: {e}"
+                self._say(self._init_error, "error")
+
+    # ------------------------------------------------------------------ closing the screen
+
+    def close_kiosk(self, delay: float = 0.5) -> int:
+        """End the kiosk browser (its own Edge profile only). The agent keeps running and
+        keeps taking jobs; refused while something is moving, so the on-screen Stop is never
+        taken away mid-cut. Returns how many browser trees will be closed."""
+        with self.lock:
+            if self.state.run_state != "idle":
+                raise AgentError("Stop or finish the job before closing the laser screen")
+            if self._activity in ("calibrate", "firmware", "trace", "home", "recover"):
+                raise AgentError("Wait for the head to finish before closing the laser screen")
+        roots = self.kiosk_browser.find()
+        if not roots:
+            raise AgentError("This window wasn't opened by the Greenhill Laser icon, so it can't "
+                             "be closed from here. Press Alt+F4 to close it.")
+        # let the HTTP answer get back to the page before its window goes away
+        threading.Timer(delay, self.kiosk_browser.kill, args=(roots,)).start()
+        return len(roots)
 
     # ------------------------------------------------------------------ firmware update
 
@@ -1096,4 +1232,10 @@ class Agent:
                 "message_is_warning": self.state.message_is_warning,
                 "can_edit": self.source.supports_editing,
                 "firmware": self.firmware_snapshot(st),
+                # lit while the firmware reports the switch pressed (limit flags in every
+                # status frame; after a limit stop the tripped one stays lit until cleared)
+                "limit_switches": [{"key": k, "label": v,
+                                    "pressed": st.connected and k in st.stops}
+                                   for k, v in SWITCH_LABELS.items()],
+                "bed_init": {"prompt": self._init_prompt, "error": self._init_error},
             }

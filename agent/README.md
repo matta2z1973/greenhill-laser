@@ -41,8 +41,9 @@ git-ignored and layered on top of the defaults; start from `profile.local.exampl
 | `raster_bidir_offset_mm` | 0 | Shifts right-to-left rows (image and fill) in x, + = right. See below. |
 | `raster_bidir_offset_y_mm` | 0 | The same for vertical rasters: shifts bottom-to-top lines in y, + = down. |
 | `x_steps_per_mm`, `y_steps_per_mm` | 88.889, 90.909 | Firmware steps/mm (`config.driveboard*.h`), for vertical image rasters (below). |
-| `bed_init_fast_fraction`, `bed_init_creep_fraction` | 0.8, 0.1 | Initialize bed: travel at seekrate to 80 % of the bed, then creep at 10 % of seekrate to the switch. |
-| `bed_init_overrun_mm`, `bed_margin_mm` | 100, 2 | How far past the nominal bed to search for X2/Y2; how much to keep clear of them. |
+| `bed_init_fast_fraction`, `bed_init_creep_fraction` | 0.9, 0.05 | Initialize bed: travel at seekrate to 90 % of the bed, then creep at 5 % of seekrate (300 mm/min) to the switch. |
+| `bed_init_overrun_mm`, `bed_margin_mm` | 20, 2 | How far past the nominal bed to creep looking for X2/Y2 (was 100: kept small so a failed switch stops close to the edge); how much to keep clear of them. |
+| `kiosk.browser_profile_dir` | `kiosk-browser` | The kiosk's own Edge profile (relative to `agent/`); ✕ Close ends only that Edge. |
 | `web_url` | `https://greenhill-laser.vercel.app` | The web app, for **Edit this job**. |
 | `firmware_pin` | unset | Teacher PIN for the kiosk's firmware update. **Only in `profile.local.json`.** Unset = firmware updates disabled. |
 | `kiosk.port` | 8765 | Kiosk is always on 127.0.0.1. |
@@ -63,15 +64,45 @@ running jobs carry on and finish normally; queue updates are retried on the next
 
 The firmware has no soft limits; the nominal 1220 × 610 mm is only roughly where the far
 limit switches are. **Initialize bed** (Move head tab, with a confirm) homes, then for X and
-then Y: travels at seekrate to `bed_init_fast_fraction` of the nominal size, creeps at
-`bed_init_creep_fraction` × seekrate until the X2/Y2 switch trips, reads the position, clears
-the stop and homes (the firmware's homing cycle backs off a pressed switch). The travel minus
+then Y:
+
+1. **Checks the far switch by hand first.** A big prompt asks the operator to press that
+   switch ("Press the right-hand X2 limit switch by hand now…"). The agent waits up to 60 s
+   to see it in the status frames, then for it to be released, then for the lid to be closed
+   again. A switch that never shows up aborts **before any motion toward it** ("The X2 switch
+   isn't being detected. Check that it's connected and that the carriage presses it. Bed not
+   initialized."). This is in the bed-init sequence itself, not just the page. It was added
+   after a dead X2 switch let the carriage run into the frame.
+2. Travels at seekrate to `bed_init_fast_fraction` (90 %) of the nominal size, then creeps at
+   `bed_init_creep_fraction` × seekrate until the X2/Y2 switch trips, at most
+   `bed_init_overrun_mm` (20 mm) past the nominal edge, and reads the position.
+3. Clears the stop and homes (the firmware's homing cycle backs off a pressed switch).
+
+The prompt has **Cancel**, and Stop also aborts. Failures show as a red banner, not just a
+message. The hand check proves the switch is **wired**, not that the carriage reaches it
+before the frame: before the first Initialize bed, push the carriage by hand (motors off) to
+each far end and check it clicks the X2 and Y2 switches before it touches the frame. The creep
+is 5 % of seekrate (300 mm/min; `bed_init_creep_fraction`, was 10 %) so a missed switch is a
+gentle bump within the 20 mm overrun.
+
+Everything the machine does is logged one line per event in `logs/agent.log`: kiosk actions
+(never the PIN), Initialize bed phases with target and feedrate, limit switches
+pressed/released and firmware stops with the head position, connect/disconnect with port and
+firmware version, and job load/start/finish/fail. Per-request web-queue logging (`httpx`) is
+off. The travel minus
 `bed_margin_mm` is saved in **`calibration.local.json`** (git-ignored; `--simulate` uses
 `calibration.simulated.local.json`) and sent to the web app (`machines.bed_width_mm` etc.).
 From then on it is the bed everywhere: validation, the fit check, jog/move clamping (soft
 limits, so the switches are rarely hit) and the bed map. The kiosk shows the size and date.
 If a switch trips during the fast part, the bed is smaller than the settings say: the kiosk
-says so, the head is recovered, and nothing is saved. Stop aborts it.
+says so, the head is recovered, and nothing is saved. If a switch works by hand but the
+carriage doesn't press it within the overrun, it stops there and says so.
+
+**Limit-switch lights** (Move head tab): left X1, right X2, back Y1, front Y2 (home is the
+back-left corner), lit while the firmware reports the switch pressed. Press a switch by hand
+to test it: if its light doesn't come on, the laser can't stop there. After a limit stop the
+tripped switch stays lit until the stop is cleared (the firmware reports the stop reason
+instead of the switch).
 
 ### Fit check, Trace boundary
 
@@ -146,10 +177,20 @@ rows land 0.1 mm left, use `0.1`). The firmware itself adds a fixed lag of 1–2
 .venv\Scripts\python -m greenhill_agent run --port COM3  # override the port for one run
 ```
 
-Open <http://127.0.0.1:8765/> in a full-screen browser on the laser PC (e.g.
-`msedge --kiosk http://127.0.0.1:8765/ --edge-kiosk-type=fullscreen`). The page shows machine
-status, the loaded job (passes, estimated time, area) and the queue, with big **Start / Pause
-/ Stop** buttons and a small **Home**.
+Open <http://127.0.0.1:8765/> in a full-screen browser on the laser PC. The Desktop icon
+(`scripts/windows/start-laser.bat`) does this: it starts the agent unless one is already
+answering on the port, then opens Edge with its own profile
+(`--user-data-dir="<agent>\kiosk-browser" --kiosk ... --edge-kiosk-type=fullscreen
+--no-first-run`). The page is titled **Lasersaur** and shows machine status, the loaded job
+(passes, estimated time, area) and the queue, with big **Start / Pause / Stop** buttons, a
+small **Home** and **✕ Close**.
+
+- **✕ Close** (with a confirm) closes the screen only. The agent keeps running and keeps taking
+  jobs; the Desktop icon reopens it. The agent ends only the Edge processes started with that
+  exact kiosk profile folder (found by command line, `taskkill /T` on that tree), never
+  another Edge window. It is refused while a job is running, paused, or the head is moving, so
+  the on-screen Stop is never taken away mid-cut. Keyboard fallback: **Alt+F4**. The website
+  sign-in used by **Edit this job** lives in that kiosk profile, not the teacher's usual Edge.
 
 - **Jobs tab:** queued jobs are tiles in queue order. Drag the one you want into the green
   box (or start with `--auto-load` to load the oldest automatically); START lights up when the

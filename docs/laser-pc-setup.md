@@ -41,19 +41,41 @@ Only one program can talk to the Lasersaur at a time.
 
 1. Turn on the Lasersaur and chiller; close the lid.
 2. Double-click **Greenhill Laser** on the Desktop. A minimized "Greenhill Laser agent"
-   window starts, then the kiosk page opens full screen.
+   window starts, then the kiosk page (titled **Lasersaur**) opens full screen.
    - If the school's browser policy blocks kiosk mode, the page opens in a normal Edge
-     window instead: press F11 for full screen. Alt+F4 closes the kiosk.
+     window instead: press F11 for full screen.
+   - To close the screen, press **✕ Close** (top right) and confirm, or Alt+F4. The agent keeps
+     running and taking jobs; double-click the Desktop icon to open the screen again (it
+     won't start a second agent). Close is refused while a job is running.
+   - The kiosk uses its own Edge profile (`agent\kiosk-browser`), so it never touches other
+     Edge windows. Sign in to the website **inside the kiosk** (the first time you use Edit
+     this job); that sign-in stays in the kiosk profile.
 3. The kiosk should show the machine as **connected** and **ready**. If not, check the port
    (step 2.3), the USB cable, and `C:\GreenhillLaser\agent\logs\agent.log`.
 4. Press **Home**. The head should move to the home corner, as with the old app.
 5. On the **Move head** tab, jog a little with the arrow pad to confirm motion, then Home again.
-6. **Initialize bed** (Move head tab, under STOP). Clear the bed and close the lid, then
-   confirm. The head homes, runs toward the right-hand end, creeps the last part until the X
-   limit switch clicks, homes, does the same toward the front (Y), and homes again. The kiosk
-   then shows the measured bed size and date (a few mm either side of 1220 × 610 is normal).
-   The website's editor uses that size too. Re-run it if the switches or belts are adjusted.
-   If it says a switch tripped before 80 % of the bed, check `bed_width`/`bed_height`.
+6. **Test every limit switch by hand.** The Move head tab has four lights: left X1, right X2,
+   back Y1, front Y2. Press each switch with a finger: its light must come on, and go off when
+   you let go. **If a light doesn't come on, the laser can't stop at that switch.** Fix the
+   wiring before going further.
+7. **Before the first Initialize bed, check the carriage reaches the far switches.** The
+   hand-press check in Initialize bed only proves a switch is wired, not that the carriage
+   presses it before hitting the frame. With the laser and motors off, push the carriage by
+   hand to the right-hand end and to the front: you must hear the X2 and Y2 switches click
+   (and see their lights come on, with the agent running) **before** the carriage touches the
+   frame. If it touches the frame first, adjust the switch before going on.
+8. **Initialize bed** (Move head tab, under STOP). Clear the bed and close the lid, then
+   confirm. The head homes. Before it moves toward the right-hand end, a prompt asks you to
+   **press the right-hand X2 switch by hand**: press it (open the lid if needed) until the
+   prompt says it works, let go, and close the lid. Only then does it run to 90 % of the bed and
+   creep slowly (300 mm/min) the last part until the switch clicks, at most 20 mm past the bed edge. It homes, asks the same for the **front Y2**
+   switch, measures Y, and homes again. If a switch isn't detected it stops right there with
+   a red message and the head never moves toward it; Cancel (or Stop) aborts at any time. The
+   kiosk then shows the measured bed size and date (a few mm either side of 1220 × 610 is
+   normal). The website's editor uses that size too. Re-run it if the switches or belts are
+   adjusted. If it says a switch tripped before 90 % of the bed, check
+   `bed_width`/`bed_height`. If it says the carriage didn't press a switch that works by hand,
+   check the switch's position.
 
 ## 5. First test cut
 
@@ -99,5 +121,6 @@ the PC (or close the agent window and double-click the shortcut).
 
 ## Fallback
 
-If anything goes wrong mid-class, close the kiosk and the "Greenhill Laser agent" window,
+If anything goes wrong mid-class, close the kiosk (✕ Close or Alt+F4) and the "Greenhill Laser
+agent" window,
 and start the old app with its Desktop shortcut. Nothing about the Lasersaur itself changed.

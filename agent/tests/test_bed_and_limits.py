@@ -4,6 +4,7 @@ limit recovery (homing and the future firmware back-off), and the kiosk edit flo
 from __future__ import annotations
 
 import json
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -51,7 +52,8 @@ class Recorder(LocalFolderJobSource):
 class Rig:
     def __init__(self, folder: Path, *, profile: MachineProfile | None = None,
                  sim: SimulatedDriveboard | None = None, cal: BedCalibration | None = None,
-                 source: Any = None, backoff: bool | None = None, connect: bool = True) -> None:
+                 source: Any = None, backoff: bool | None = None, connect: bool = True,
+                 switch_timeout: float = 5.0) -> None:
         self.sim = sim or SimulatedDriveboard()
         self.machine = DriveboardMachine(lambda: self.sim, reset_on_connect=False,
                                          status_interval=0.03, limit_backoff=backoff)
@@ -60,7 +62,8 @@ class Rig:
             self.store.save(cal)
         self.source = source or Recorder(folder)
         self.agent = Agent(self.machine, self.source, profile or MachineProfile(),
-                           calibration=self.store, init_poll=0.01, auto_load=False)
+                           calibration=self.store, init_poll=0.01, auto_load=False,
+                           switch_check_timeout=switch_timeout)
         self.client = TestClient(create_app(self.agent), base_url="http://127.0.0.1:8766",
                                  client=("127.0.0.1", 50000))
         self.folder = folder
@@ -76,6 +79,30 @@ class Rig:
                 return
             time.sleep(0.01)
         raise AssertionError("timed out; state: " + json.dumps(self.agent.snapshot(), default=str))
+
+    def operator(self, press: bool = True) -> threading.Thread:
+        """Someone at the laser following the Initialize bed prompts: press the far switch
+        by hand, let go, close the lid. press=False: they press, but nothing reports."""
+        def follow() -> None:
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                snap = self.agent.snapshot()
+                if snap["activity"] != "calibrate":
+                    return
+                prompt = snap["bed_init"]["prompt"]
+                if prompt:
+                    key, step = prompt["switch"], prompt["step"]
+                    if step == "press" and press:
+                        self.sim.press(key)
+                    elif step == "release":
+                        self.sim.release(key)
+                    elif step == "lid":
+                        self.sim.door_open = False
+                time.sleep(0.02)
+
+        t = threading.Thread(target=follow, daemon=True)
+        t.start()
+        return t
 
     def home(self) -> None:
         self.agent.home()
@@ -221,6 +248,7 @@ def test_initialize_bed_measures_and_saves(rigs) -> None:  # type: ignore[no-unt
     r.queue(cut_job(SQUARE))
     r.agent.load("job.json")
     r.agent.initialize_bed()
+    r.operator()
     assert r.agent.snapshot()["activity"] == "calibrate"
     assert "Bed initialization is running" in r.agent.start_blockers()
     r.wait(lambda: r.agent.snapshot()["activity"] is None, timeout=20)
@@ -233,14 +261,14 @@ def test_initialize_bed_measures_and_saves(rigs) -> None:  # type: ignore[no-unt
     assert saved["width_mm"] == 1224.0 and saved["height_mm"] == 614.0
     assert [(w, h) for w, h, _ in r.source.published] == [(1224.0, 614.0)]
     assert not r.machine.status().stops and r.machine.status().pos[:2] == (0.0, 0.0)
-    # sequence: fast to 80% at seekrate, then creep at 10% of seekrate, laser off throughout
+    # sequence: fast to 90% at seekrate, then creep at 5% of seekrate, laser off throughout
     moves = lines(r.sim)
     assert all(e[3] == 0 for e in moves)
-    fast = [e for e in moves if e[2] == 6000 and e[1][0] == pytest.approx(976)]
-    creep = [e for e in moves if e[2] == 600 and e[1][0] == pytest.approx(1226)]
+    fast = [e for e in moves if e[2] == 6000 and e[1][0] == pytest.approx(1098)]
+    creep = [e for e in moves if e[2] == 300 and e[1][0] == pytest.approx(1226)]
     assert fast and creep
-    assert any(e[2] == 6000 and e[1][1] == pytest.approx(488) for e in moves)
-    assert any(e[2] == 600 and e[1][1] == pytest.approx(616) for e in moves)
+    assert any(e[2] == 6000 and e[1][1] == pytest.approx(549) for e in moves)
+    assert any(e[2] == 300 and e[1][1] == pytest.approx(616) for e in moves)
     assert r.agent.state.loaded is not None  # the loaded job was refit, not dropped
 
 
@@ -248,6 +276,7 @@ def test_simulated_bed_size_is_never_published(rigs) -> None:  # type: ignore[no
     r = rigs(sim=SimulatedDriveboard(travel=(1226, 616)))
     r.agent.publish_bed_size = False  # what run --simulate sets
     r.agent.initialize_bed()
+    r.operator()
     r.wait(lambda: r.agent.snapshot()["activity"] is None, timeout=20)
     assert r.agent.snapshot()["bed"] == [1224.0, 614.0]  # still used locally
     assert r.source.published == []
@@ -256,10 +285,11 @@ def test_simulated_bed_size_is_never_published(rigs) -> None:  # type: ignore[no
 def test_initialize_bed_trip_during_fast_part_reports_and_saves_nothing(rigs) -> None:  # type: ignore[no-untyped-def]
     r = rigs(sim=SimulatedDriveboard(travel=(900, 616)))  # bed smaller than the profile's 1220
     r.agent.initialize_bed()
+    r.operator()
     r.wait(lambda: r.agent.snapshot()["activity"] is None, timeout=20)
     snap = r.agent.snapshot()
     assert snap["message_is_error"]
-    assert "Hit the right-hand X limit at 900 mm, before 976 mm" in snap["message"]
+    assert "Hit the right-hand X limit at 900 mm, before 1098 mm" in snap["message"]
     assert "nothing was saved" in snap["message"]
     assert snap["bed_calibration"] is None and snap["bed"] == [1220, 610]
     assert not (r.folder / "calibration.local.json").exists() and not r.source.published
@@ -267,12 +297,16 @@ def test_initialize_bed_trip_during_fast_part_reports_and_saves_nothing(rigs) ->
     assert r.machine.status().pos[:2] == (0.0, 0.0)
 
 
-def test_initialize_bed_without_far_switch_fails_cleanly(rigs) -> None:  # type: ignore[no-untyped-def]
-    r = rigs(sim=SimulatedDriveboard(travel=None))
+def test_initialize_bed_switch_works_by_hand_but_carriage_misses_it(rigs) -> None:  # type: ignore[no-untyped-def]
+    sim = SimulatedDriveboard(travel=(1250, 616))  # switch further out than nominal + 20 mm
+    r = rigs(sim=sim)
     r.agent.initialize_bed()
+    r.operator()
     r.wait(lambda: r.agent.snapshot()["activity"] is None, timeout=20)
-    assert "Didn't find the X2 limit switch within 100 mm" in r.agent.snapshot()["message"]
+    msg = r.agent.snapshot()["message"]
+    assert "The X2 switch works by hand, but the carriage didn't press it within 20 mm" in msg
     assert r.agent.snapshot()["bed_calibration"] is None
+    assert max(e[1][0] for e in lines(sim)) == pytest.approx(1240)  # nominal 1220 + 20, no further
 
 
 def test_initialize_bed_stop_aborts(rigs) -> None:  # type: ignore[no-untyped-def]

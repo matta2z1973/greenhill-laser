@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Laser Kiosk</title>
+<title>Lasersaur</title>
 <style>
   :root {
     --bg: #111418; --panel: #1c2128; --tile: #252c35; --text: #e8ecf1; --muted: #9aa5b1;
@@ -123,12 +123,23 @@
 
   @media (max-width: 900px) { .control { grid-template-columns: 1fr 1fr 1fr; } #drop { grid-column: 1 / -1; } .big { min-height: 110px; font-size: 28px; } }
   @media (max-width: 700px) { .move { grid-template-columns: 1fr; } }
+  #closekiosk { background: #5a1414; }
+  .errpanel { background: #5a1414; border-color: #e53935; color: #fff; font-size: 20px; }
+  .switches { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
+  .switch { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 10px; background: #26303a; font-size: 15px; }
+  .switch .lamp { width: 16px; height: 16px; border-radius: 999px; background: #3a434d; flex: none; }
+  .switch.on { background: #4d3d00; color: #ffe08a; font-weight: 800; }
+  .switch.on .lamp { background: #ffcc33; box-shadow: 0 0 10px #ffcc33; }
+  #initprompt { position: fixed; inset: 0; z-index: 85; background: rgba(0,0,0,.7); display: grid; place-items: center; }
+  #initprompt .box { background: var(--panel); border: 3px solid var(--warn); border-radius: 16px; padding: 28px; max-width: 620px; display: grid; gap: 18px; }
+  #initprompt-text { font-size: 26px; font-weight: 700; }
+  #initcancel { background: var(--stop); padding: 14px 24px; font-size: 22px; font-weight: 800; justify-self: end; }
 </style>
 </head>
 <body>
 <main>
   <section class="panel status">
-    <h1>Greenhill Laser</h1>
+    <h1>Lasersaur</h1>
     <span id="machine" class="pill">Connecting...</span>
     <span id="details" class="muted"></span>
     <nav class="tabs" role="tablist">
@@ -136,6 +147,10 @@
       <button role="tab" id="tab-move" aria-selected="false" aria-controls="move">Move head</button>
     </nav>
     <button class="small" id="home" title="Run the homing cycle (also clears errors)">Home</button>
+    <button class="small" id="closekiosk" title="Close this screen (the laser keeps taking jobs)">✕ Close</button>
+  </section>
+  <section class="panel errpanel" id="initerror" hidden role="alert">
+    <div class="row"><strong id="initerror-text"></strong><button class="small" id="initerror-ok">OK</button></div>
   </section>
 
   <!-- ================================================================ Jobs tab -->
@@ -207,6 +222,8 @@
           <button data-step="1">1 mm</button><button data-step="10" aria-pressed="true">10 mm</button><button data-step="50">50 mm</button>
         </div>
         <button class="stopbtn" id="stop2">STOP</button>
+        <div class="switches" id="switches" aria-label="Limit switches"></div>
+        <div class="hint">Press a switch by hand: its light should come on. If it doesn't, the laser can't stop there.</div>
         <div class="bedinfo" id="bedinfo"></div>
         <button class="small" id="initbed" title="Measure the bed between the limit switches">Initialize bed</button>
         <div class="fw" id="fwpanel">
@@ -223,6 +240,14 @@
   <p class="muted" id="keyhint"></p>
 </main>
 <div id="pop" hidden><img alt=""></div>
+<div id="initprompt" hidden role="alertdialog" aria-modal="true">
+  <div class="box">
+    <div class="muted">Initialize bed</div>
+    <div id="initprompt-text"></div>
+    <div id="initprompt-lamp" class="switch"><span class="lamp"></span><span></span></div>
+    <button id="initcancel">Cancel</button>
+  </div>
+</div>
 <div id="modal" hidden role="dialog" aria-modal="true">
   <div class="box">
     <div id="modal-text"></div>
@@ -323,6 +348,9 @@ function render(s) {
   pause.textContent = s.run_state === "paused" ? "RESUME" : "PAUSE";
   document.getElementById("home").disabled = running || !m.connected;
   if (s.message) showMsg(s.message, s.message_is_error, s.message_is_warning);
+  renderSwitches(s);
+  renderBedInit(s);
+  document.getElementById("closekiosk").disabled = s.run_state !== "idle";
   document.getElementById("recover").hidden = !s.recover_available;
 
   if (!gesture) renderDrop(s);
@@ -610,6 +638,30 @@ function canMove(s) {
     !(s.machine.stops.length && !(s.machine.stops.length === 1 && s.machine.stops[0] === "requested"));
 }
 
+function renderSwitches(s) {
+  const el = document.getElementById("switches");
+  const sw = s.limit_switches || [];
+  const html = sw.map(w => `<div class="switch${w.pressed ? " on" : ""}"><span class="lamp"></span>${esc(w.label)}</div>`).join("");
+  if (el.innerHTML !== html) el.innerHTML = html;
+}
+
+let initErrorSeen = "";
+function renderBedInit(s) {
+  const bi = s.bed_init || {};
+  const prompt = document.getElementById("initprompt");
+  prompt.hidden = !bi.prompt;
+  if (bi.prompt) {
+    document.getElementById("initprompt-text").textContent = bi.prompt.text;
+    const w = (s.limit_switches || []).find(x => x.key === bi.prompt.switch);
+    const lamp = document.getElementById("initprompt-lamp");
+    lamp.className = "switch" + (w && w.pressed ? " on" : "");
+    lamp.lastElementChild.textContent = w ? `${w.label}: ${w.pressed ? "pressed" : "not pressed"}` : "";
+  }
+  const err = document.getElementById("initerror");
+  err.hidden = !bi.error || bi.error === initErrorSeen;
+  document.getElementById("initerror-text").textContent = bi.error || "";
+}
+
 function renderMove(s) {
   const m = s.machine, ok = canMove(s);
   const [bw, bh] = s.bed || [1220, 610];
@@ -769,8 +821,19 @@ bind("home", () => post("/api/home"));
 bind("recover", () => post("/api/recover"));
 bind("fwflash", flashFirmware);
 bind("initbed", async () => {
-  if (await confirmBox("The head will travel to the far ends of the bed. Clear the bed and close the lid.", "Initialize bed"))
+  if (await confirmBox("The head will travel to the far ends of the bed. Clear the bed and close the lid. " +
+                       "Before each far end you'll be asked to press that limit switch by hand. " +
+                       "That proves the switch is wired, not that the carriage reaches it before the frame: " +
+                       "before the first time, push the carriage by hand (motors off) and check it clicks " +
+                       "the far X2 and Y2 switches before it touches the frame.", "Initialize bed"))
     post("/api/initialize-bed");
+});
+bind("initcancel", () => post("/api/initialize-bed/cancel"));
+bind("initerror-ok", () => { initErrorSeen = (state && state.bed_init && state.bed_init.error) || ""; if (state) renderBedInit(state); });
+bind("closekiosk", async () => {
+  if (await confirmBox("Close the laser screen? The laser keeps taking jobs in the background. " +
+                       "Reopen it with the Greenhill Laser icon on the Desktop.", "Close"))
+    post("/api/close-kiosk");
 });
 bind("refresh", async () => {
   const btn = document.getElementById("refresh");

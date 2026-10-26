@@ -19,7 +19,11 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 
+import logging
+
 from .agent import Agent, AgentError
+
+log = logging.getLogger("greenhill_agent.kiosk")
 
 KIOSK_HEADER = "x-greenhill-kiosk"
 _PAGE = Path(__file__).with_name("kiosk.html")
@@ -57,10 +61,16 @@ def create_app(agent: Agent) -> FastAPI:
             return JSONResponse({"error": "missing kiosk header"}, status_code=403)
         return await call_next(request)
 
-    def act(fn, *args: Any) -> JSONResponse:  # type: ignore[no-untyped-def]
+    def act(fn, *args: Any, log_args: tuple[Any, ...] | None = None) -> JSONResponse:  # type: ignore[no-untyped-def]
+        # every operator action goes in the log (log_args: what to show instead of args,
+        # e.g. never the firmware PIN)
+        shown = args if log_args is None else log_args
+        name = getattr(fn, "__name__", str(fn))
+        log.info("kiosk: %s%s", name, "(" + ", ".join(map(repr, shown)) + ")" if shown else "")
         try:
             fn(*args)
         except AgentError as e:
+            log.info("kiosk: %s refused: %s", name, e)
             return JSONResponse({"ok": False, "error": str(e), "state": agent.snapshot()},
                                 status_code=409)
         return JSONResponse({"ok": True, "state": agent.snapshot()})
@@ -109,6 +119,15 @@ def create_app(agent: Agent) -> FastAPI:
     def initialize_bed() -> JSONResponse:
         return act(agent.initialize_bed)
 
+    @app.post("/api/initialize-bed/cancel")
+    def cancel_bed_init() -> JSONResponse:
+        return act(agent.cancel_bed_init)
+
+    @app.post("/api/close-kiosk")
+    def close_kiosk() -> JSONResponse:
+        # closes only the kiosk's own Edge profile; the agent keeps running
+        return act(agent.close_kiosk)
+
     @app.post("/api/firmware/flash")
     async def firmware_flash(request: Request) -> JSONResponse:
         # PIN in the body, never the URL (URLs end up in logs and browser history)
@@ -117,7 +136,7 @@ def create_app(agent: Agent) -> FastAPI:
             version, pin = str(body["version"]), str(body["pin"])
         except Exception:
             return JSONResponse({"ok": False, "error": "send version and pin"}, status_code=400)
-        return act(agent.flash_firmware, version, pin)
+        return act(agent.flash_firmware, version, pin, log_args=(version,))
 
     @app.post("/api/jog")
     def jog(dx: float = 0.0, dy: float = 0.0) -> JSONResponse:

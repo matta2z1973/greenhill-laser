@@ -63,7 +63,7 @@ export function LoginForm() {
           <Icon name="laser" className="h-6 w-6" />
         </span>
         <div>
-          <h1 className="text-lg font-semibold leading-tight">Greenhill Laser</h1>
+          <h1 className="text-lg font-semibold leading-tight">Lasersaur</h1>
           <p className="text-xs text-stone-500">Design, queue and watch the laser cutter</p>
         </div>
       </div>
