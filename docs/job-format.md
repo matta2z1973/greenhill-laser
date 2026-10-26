@@ -59,8 +59,8 @@ The agent may reorder polylines and reverse their direction to reduce travel.
 ```
 
 - Fill rule is **even-odd** across all rings of a polygon (holes are just more rings).
-- The agent generates horizontal scanlines `pxsize` apart, rastered **bidirectionally**,
-  with lead-in/out from the machine profile.
+- The agent generates scanlines `pxsize` apart with lead-in/out from the machine profile,
+  following the raster options below.
 
 #### `engrave-image` — bitmap raster
 
@@ -74,7 +74,18 @@ The agent may reorder polylines and reverse their direction to reduce travel.
 - The image is **already axis-aligned**: if the user rotated it, the web app bakes the
   rotation into a new PNG (white background) and sends the rotated bounding box.
 - Grayscale meaning: black = full `power`, white = off. Alpha is composited onto white.
-- Rastered bidirectionally.
+- Photo adjustments (dithering, brightness/contrast, invert) are already applied by the web
+  app: the agent rasters the pixels it receives as-is.
+- Rastered following the raster options below.
+
+#### Raster options (`engrave-fill` and `engrave-image`, optional)
+
+| field           | type    | default        | meaning                                                   |
+|-----------------|---------|----------------|-----------------------------------------------------------|
+| `direction`     | string  | `"horizontal"` | `"horizontal"`: lines run along x, stepping down in y. `"vertical"`: lines run along y, stepping across in x. |
+| `bidirectional` | boolean | `true`         | `true`: alternate lines run in opposite directions (faster). `false`: every line runs the same way (left→right, or top→bottom), with a laser-off return. Cleanest edges. |
+
+Jobs without these fields behave exactly as before. The agent rejects any other value.
 
 ## Validation (agent)
 
