@@ -244,6 +244,15 @@ def test_initialize_bed_measures_and_saves(rigs) -> None:  # type: ignore[no-unt
     assert r.agent.state.loaded is not None  # the loaded job was refit, not dropped
 
 
+def test_simulated_bed_size_is_never_published(rigs) -> None:  # type: ignore[no-untyped-def]
+    r = rigs(sim=SimulatedDriveboard(travel=(1226, 616)))
+    r.agent.publish_bed_size = False  # what run --simulate sets
+    r.agent.initialize_bed()
+    r.wait(lambda: r.agent.snapshot()["activity"] is None, timeout=20)
+    assert r.agent.snapshot()["bed"] == [1224.0, 614.0]  # still used locally
+    assert r.source.published == []
+
+
 def test_initialize_bed_trip_during_fast_part_reports_and_saves_nothing(rigs) -> None:  # type: ignore[no-untyped-def]
     r = rigs(sim=SimulatedDriveboard(travel=(900, 616)))  # bed smaller than the profile's 1220
     r.agent.initialize_bed()

@@ -91,8 +91,11 @@ def summarize(compiled: CompiledJob) -> dict[str, Any]:
 class Agent:
     def __init__(self, machine: Machine, source: JobSource, profile: MachineProfile, *,
                  auto_load: bool = True, clock: Callable[[], float] = time.monotonic,
-                 calibration: CalibrationStore | None = None, init_poll: float = 0.05) -> None:
+                 calibration: CalibrationStore | None = None, init_poll: float = 0.05,
+                 publish_bed_size: bool = True) -> None:
         self.machine = machine
+        # False for --simulate: a simulated bed must never become the live site's bed size
+        self.publish_bed_size = publish_bed_size
         self.source = source
         self.profile = profile
         self.auto_load = auto_load
@@ -878,7 +881,8 @@ class Agent:
             when = datetime.now(timezone.utc).replace(microsecond=0)
             cal = BedCalibration.from_measurement(tx, ty, when, self.profile.bed_margin_mm)
             self.calibration.save(cal)
-            self._quietly(self.source.publish_bed_size, cal.width_mm, cal.height_mm, when)
+            if self.publish_bed_size:
+                self._quietly(self.source.publish_bed_size, cal.width_mm, cal.height_mm, when)
             with self.lock:
                 self._activity = None
                 self._homed = True

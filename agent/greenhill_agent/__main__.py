@@ -65,7 +65,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     cal_file = (CALIBRATION_FILE.with_name("calibration.simulated.local.json") if args.simulate
                 else CALIBRATION_FILE)
     agent = Agent(machine, source, profile, auto_load=args.auto_load,
-                  calibration=CalibrationStore(cal_file))
+                  calibration=CalibrationStore(cal_file), publish_bed_size=not args.simulate)
     agent.tick()  # first connection attempt before the page comes up
     agent.refresh_queue()
     agent.start_background()
