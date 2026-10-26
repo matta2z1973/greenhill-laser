@@ -6,10 +6,34 @@ import argparse
 import json
 import logging
 import sys
+import time
 from pathlib import Path
 
 from . import __version__
 from .profile import MachineProfile, load_profile
+
+
+SIMULATED_FIRMWARE = {"version": 18.07}  # what --simulate's board reports
+
+
+def simulated_flash_runner(cmd: list[str], on_line) -> int:  # type: ignore[no-untyped-def]
+    """--simulate stand-in for avrdude: never touches a port, just "installs" the chosen hex
+    so the next simulated board reports its version."""
+    from .firmware import FirmwareStore
+
+    target = next((a.split(":w:", 1)[1].rsplit(":", 1)[0].strip('"') for a in cmd if a.startswith("-Uflash:w:")), "")
+    by_file = {Path(v.file).name: v for v in FirmwareStore().versions}
+    chosen = by_file.get(Path(target).name)
+    if chosen is None:
+        on_line(f"(simulated) unknown firmware file {target!r}")
+        return 1
+    for line in ("(simulated) avrdude: AVR device initialized and ready to accept instructions",
+                 "(simulated) avrdude: writing flash", "(simulated) avrdude: verifying ...",
+                 "(simulated) avrdude done.  Thank you."):
+        on_line(line)
+        time.sleep(0.4)
+    SIMULATED_FIRMWARE["version"] = chosen.number
+    return 0
 
 
 def build_machine(profile: MachineProfile, simulate: bool):  # -> Machine
@@ -20,7 +44,12 @@ def build_machine(profile: MachineProfile, simulate: bool):  # -> Machine
     if simulate:
         from .driveboard.simulator import SimulatedDriveboard
 
-        return DriveboardMachine(lambda: SimulatedDriveboard(), appver=__version__)
+        # a new simulated board on every (re)connect reports the last "flashed" version
+        def make_sim() -> SimulatedDriveboard:
+            v = SIMULATED_FIRMWARE["version"]
+            return SimulatedDriveboard(version=v, direction_aware_limits=v >= 26)
+
+        return DriveboardMachine(make_sim, appver=__version__)
 
     def open_port():  # type: ignore[no-untyped-def]
         from .transport import SerialTransport
@@ -64,8 +93,14 @@ def cmd_run(args: argparse.Namespace) -> int:
     # a simulated bed must never overwrite the real machine's measurement
     cal_file = (CALIBRATION_FILE.with_name("calibration.simulated.local.json") if args.simulate
                 else CALIBRATION_FILE)
+    sim_extra = {}
+    if args.simulate:
+        # the kiosk's firmware panel works against the simulator without touching a real port
+        profile.serial_port = "SIMULATED"
+        sim_extra["firmware_runner"] = simulated_flash_runner
     agent = Agent(machine, source, profile, auto_load=args.auto_load,
-                  calibration=CalibrationStore(cal_file), publish_bed_size=not args.simulate)
+                  calibration=CalibrationStore(cal_file), publish_bed_size=not args.simulate,
+                  **sim_extra)
     agent.tick()  # first connection attempt before the page comes up
     agent.refresh_queue()
     agent.start_background()

@@ -373,3 +373,31 @@ def test_profile_pin_must_be_text() -> None:
     with pytest.raises(ValueError, match="firmware_pin"):
         MachineProfile.from_dict({"firmware_pin": 1234})
     assert MachineProfile.from_dict({"firmware_pin": "abcd"}).firmware_pin == "abcd"
+
+
+def test_simulated_flash_runner_installs_the_chosen_version() -> None:
+    """run --simulate: the kiosk's firmware panel 'flashes' the simulator, never a real port."""
+    from greenhill_agent import __main__ as cli
+    from greenhill_agent.firmware import FirmwareStore
+
+    store = FirmwareStore()
+    lines: list[str] = []
+    cli.SIMULATED_FIRMWARE["version"] = 18.07
+    try:
+        assert cli.simulated_flash_runner(store.command("26.00", "SIMULATED"), lines.append) == 0
+        assert cli.SIMULATED_FIRMWARE["version"] == 26.0
+        assert all(line.startswith("(simulated)") for line in lines)
+        board = cli.build_machine(MachineProfile(), simulate=True)
+        board.connect()
+        try:
+            for _ in range(200):
+                if board.status().firmware_version:
+                    break
+                time.sleep(0.02)
+            assert float(board.status().firmware_version) == 26.0
+            assert board.limit_backoff_supported()
+        finally:
+            board.close()
+        assert cli.simulated_flash_runner(["avrdude", r"-Uflash:w:C:\nope\x.hex:i"], lines.append) == 1
+    finally:
+        cli.SIMULATED_FIRMWARE["version"] = 18.07
