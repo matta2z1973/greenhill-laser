@@ -114,3 +114,25 @@ const q2 = (await db.query(`insert into public.jobs (name, job_path) values ('q1
 await db.query(`select public.replace_queued_job('${q1.id}', '${q2}')`)
 const rq = (await db.query(`select queue_position from public.jobs where id = '${q2}'`)).rows[0]
 rq.queue_position.getUTCFullYear() === 2000 ? ok('replacement keeps the moved place in line') : bad('replace position ' + rq.queue_position)
+// kiosk edit: the laser (machine) or a teacher swaps a waiting job for an edited copy
+await as(stu)
+const k1 = (await db.query(`insert into public.jobs (name, job_path) values ('sign', 'x') returning id`)).rows[0].id
+await as(mac)
+await db.exec(`update public.jobs set queue_position = '2001-01-01' where id = '${k1}'`)
+const kNew = (await db.query(`select gen_random_uuid() id`)).rows[0].id
+await expectErr(`select public.staff_replace_job('${k1}', '${kNew}', '${stu}/x.json', 'sign v2')`, 'edited file must be in the caller folder')
+await db.query(`select public.staff_replace_job('${k1}', '${kNew}', '${mac}/${kNew}.json', 'sign v2', 120)`)
+const kr = (await db.query(`select owner_id, status, note, queue_position, name from public.jobs where id = '${kNew}'`)).rows[0]
+kr.owner_id === stu && kr.status === 'queued' && kr.name === 'sign v2' ? ok('kiosk edit keeps the student as owner') : bad('kiosk edit row ' + JSON.stringify(kr))
+kr.queue_position.getUTCFullYear() === 2001 ? ok('kiosk edit keeps the place in line') : bad('kiosk edit position ' + kr.queue_position)
+kr.note === 'Edited at the laser' ? ok('kiosk edit is labelled') : bad('kiosk edit note ' + kr.note)
+const ko = (await db.query(`select status from public.jobs where id = '${k1}'`)).rows[0].status
+ko === 'canceled' ? ok('kiosk edit cancels the original') : bad('original ' + ko)
+await expectErr(`select public.staff_replace_job('${k1}', gen_random_uuid(), '${mac}/y.json', 'again')`, 'cannot replace a job that is no longer waiting')
+const kd = (await db.query(`select count(*)::int c from public.designs`)).rows[0].c
+kd >= 1 ? ok('machine reads student designs') : bad('machine designs ' + kd)
+await db.exec(`update public.machines set bed_width_mm = 1235.5, bed_height_mm = 618 where id = 'lasersaur'`); ok('machine stores measured bed size')
+await as(stu2)
+await expectErr(`select public.staff_replace_job('${kNew}', gen_random_uuid(), '${stu2}/z.json', 'hijack')`, 'student cannot use staff replace')
+const bw = (await db.query(`select bed_width_mm from public.machines where id = 'lasersaur'`)).rows[0].bed_width_mm
+Number(bw) === 1235.5 ? ok('everyone reads the measured bed size') : bad('bed width ' + bw)
