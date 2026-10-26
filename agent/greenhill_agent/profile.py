@@ -64,6 +64,9 @@ class MachineProfile:
     # The web app. The kiosk's "Edit this job" opens {web_url}/edit?job=...&from=kiosk in
     # the kiosk window, and the editor comes back to the kiosk with ?load=<new job id>.
     web_url: str = "https://greenhill-laser.vercel.app"
+    # Teacher PIN for the kiosk's firmware update. Unset = firmware updates disabled. Only
+    # ever in the git-ignored profile.local.json, never in a committed file.
+    firmware_pin: str | None = None
     # "Initialize bed": per axis, travel at seekrate to this fraction of the bed size above,
     # then creep at this fraction of seekrate until the far switch trips (searching up to
     # bed_init_overrun_mm past the bed). The measured travel minus the margin is the bed.
@@ -100,6 +103,9 @@ class MachineProfile:
         for name in ("fill_leadin", "raster_leadin"):
             if getattr(self, name) < 0:
                 raise ValueError(f"profile {name} must be >= 0")
+        if self.firmware_pin is not None and (not isinstance(self.firmware_pin, str)
+                                              or len(self.firmware_pin) < 4):
+            raise ValueError("profile firmware_pin must be a string of at least 4 characters")
         if not self.web_url.startswith(("https://", "http://")):
             raise ValueError("profile web_url must start with https://")
         if not 0 < self.bed_init_fast_fraction < 1:

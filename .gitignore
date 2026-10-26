@@ -12,3 +12,6 @@ __pycache__/
 .pytest_cache/
 *.egg-info/
 agent/logs/
+
+# firmware build output (firmware/build.py)
+firmware/build/

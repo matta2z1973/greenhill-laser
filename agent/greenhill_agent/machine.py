@@ -134,6 +134,11 @@ class Machine(ABC):
         return False
 
     @property
+    def port(self) -> str | None:
+        """The serial port it is connected on (for a firmware update), if known."""
+        return None
+
+    @property
     def last_recovery(self) -> str:
         """What the last recover_from_limit() did: "homing" or "backoff" (moved off the
         switch in place, position kept; needs direction-aware limits in the firmware)."""

@@ -40,6 +40,9 @@
   #recover { background: var(--warn); color: #111; font-weight: 800; margin-top: 8px; }
   .bedinfo { font-size: 15px; color: var(--muted); }
   #initbed { background: #26303a; border: 2px solid var(--line); }
+  .fw { border-top: 1px solid var(--line); padding-top: 10px; display: grid; gap: 8px; font-size: 15px; }
+  .fw select, .fw input { font: inherit; background: #26303a; color: var(--text); border: 2px solid var(--line); border-radius: 10px; padding: 6px 8px; color-scheme: dark; }
+  #fwlog { max-height: 220px; overflow: auto; background: #0c0f12; border-radius: 8px; padding: 8px; font: 13px/1.35 Consolas, monospace; white-space: pre-wrap; margin: 0; }
   #modal { position: fixed; inset: 0; z-index: 80; background: rgba(0,0,0,.65); display: grid; place-items: center; }
   #modal .box { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 24px; max-width: 520px; display: grid; gap: 18px; font-size: 20px; }
   #modal .row { justify-content: flex-end; }
@@ -205,6 +208,14 @@
         <button class="stopbtn" id="stop2">STOP</button>
         <div class="bedinfo" id="bedinfo"></div>
         <button class="small" id="initbed" title="Measure the bed between the limit switches">Initialize bed</button>
+        <div class="fw" id="fwpanel">
+          <div><strong>Firmware</strong> <span id="fwcurrent" class="muted"></span></div>
+          <select id="fwversion" aria-label="Firmware version"></select>
+          <input id="fwpin" type="password" inputmode="numeric" autocomplete="off" placeholder="Teacher PIN" aria-label="Teacher PIN">
+          <button class="small" id="fwflash">Update firmware</button>
+          <div id="fwnote" class="muted"></div>
+          <pre id="fwlog" hidden></pre>
+        </div>
       </div>
     </div>
   </section>
@@ -638,9 +649,49 @@ function renderMove(s) {
   document.getElementById("bedinfo").textContent = cal
     ? `Bed ${cal.width_mm} × ${cal.height_mm} mm, measured ${new Date(cal.calibrated_at).toLocaleDateString([], { year: "numeric", month: "short", day: "numeric" })}`
     : `Bed ${bw} × ${bh} mm (not measured yet: press Initialize bed)`;
+  renderFirmware(s);
   const ib = document.getElementById("initbed");
   ib.disabled = !ok || !!s.activity;
   ib.textContent = s.activity === "calibrate" ? "Initializing…" : "Initialize bed";
+}
+
+let fwOptionsKey = "";
+function renderFirmware(s) {
+  const fw = s.firmware;
+  if (!fw) return;
+  document.getElementById("fwcurrent").textContent = fw.current ? `${fw.current} on the board` : "(board not answering)";
+  const key = JSON.stringify(fw.available);
+  const sel = document.getElementById("fwversion");
+  if (key !== fwOptionsKey) {
+    fwOptionsKey = key;
+    sel.innerHTML = fw.available.map(v => `<option value="${esc(v.version)}" ${v.ok ? "" : "disabled"}>` +
+      `${esc(v.version)}: ${esc(v.label)}${v.ok ? "" : " (file damaged)"}</option>`).join("");
+  }
+  const note = document.getElementById("fwnote");
+  const blockers = fw.blockers || [];
+  note.textContent = fw.busy ? "Updating… don't turn off the laser." : blockers.join("; ");
+  for (const id of ["fwversion", "fwpin", "fwflash"]) document.getElementById(id).disabled = blockers.length > 0;
+  if (fw.result && fw.result.suggest_restore && !fw.busy) note.textContent = "Update failed: choose 18.07 to restore the original firmware.";
+  const log = document.getElementById("fwlog");
+  log.hidden = !fw.log.length;
+  const text = fw.log.join(String.fromCharCode(10));
+  if (log.textContent !== text) { log.textContent = text; log.scrollTop = log.scrollHeight; }
+}
+
+async function flashFirmware() {
+  const version = document.getElementById("fwversion").value;
+  const pinEl = document.getElementById("fwpin");
+  if (!version) return;
+  if (!(await confirmBox(`Install firmware ${version}? The laser stops answering for about a minute while it updates. Don't turn it off or unplug it.`, "Update firmware"))) return;
+  try {
+    const r = await fetch("/api/firmware/flash", { method: "POST",
+      headers: { "X-Greenhill-Kiosk": "1", "Content-Type": "application/json" },
+      body: JSON.stringify({ version, pin: pinEl.value }) });
+    const body = await r.json();
+    pinEl.value = "";
+    if (body.state) render(body.state);
+    if (!body.ok && body.error) showMsg(body.error, true);
+  } catch (e) { showMsg("Agent not responding: " + e, true); }
 }
 
 function bedPoint(e) {
@@ -715,6 +766,7 @@ bind("stop", () => post("/api/stop"));
 bind("stop2", () => post("/api/stop"));
 bind("home", () => post("/api/home"));
 bind("recover", () => post("/api/recover"));
+bind("fwflash", flashFirmware);
 bind("initbed", async () => {
   if (await confirmBox("The head will travel to the far ends of the bed. Clear the bed and close the lid.", "Initialize bed"))
     post("/api/initialize-bed");

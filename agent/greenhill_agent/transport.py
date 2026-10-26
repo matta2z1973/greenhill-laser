@@ -40,6 +40,7 @@ class SerialTransport:
         import serial  # imported lazily so tests never need a port
 
         self._serial_mod = serial
+        self.port = port  # the agent hands this to avrdude for a firmware update
         self._dev = serial.Serial(port, baudrate, timeout=0, write_timeout=write_timeout)
 
     def read(self, size: int) -> bytes:

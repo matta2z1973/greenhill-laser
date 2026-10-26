@@ -44,6 +44,7 @@ git-ignored and layered on top of the defaults; start from `profile.local.exampl
 | `bed_init_fast_fraction`, `bed_init_creep_fraction` | 0.8, 0.1 | Initialize bed: travel at seekrate to 80 % of the bed, then creep at 10 % of seekrate to the switch. |
 | `bed_init_overrun_mm`, `bed_margin_mm` | 100, 2 | How far past the nominal bed to search for X2/Y2; how much to keep clear of them. |
 | `web_url` | `https://greenhill-laser.vercel.app` | The web app, for **Edit this job**. |
+| `firmware_pin` | unset | Teacher PIN for the kiosk's firmware update. **Only in `profile.local.json`.** Unset = firmware updates disabled. |
 | `kiosk.port` | 8765 | Kiosk is always on 127.0.0.1. |
 | `kiosk.start_keys` | `["Space", "F13"]` | `KeyboardEvent.code` values that press Start. |
 | `job_source.type` | `folder` | `folder` (a USB stick / shared-drive folder) or `supabase` (the web app's queue). |
@@ -95,8 +96,19 @@ switch already pressed when the agent connects is never moved automatically: the
 and the one-tap Recover button. Recovery is `Machine.recover_from_limit()`: once the firmware
 gets direction-aware limits (planned; it must report version ≥ 26.00,
 `BACKOFF_MIN_FIRMWARE` in `driveboard/driver.py`), it instead steps 1 mm at a time away from
-the switch until it releases and keeps the position. The simulator models both
+the switch until it releases and keeps the position. Firmware 26.00 in `agent/firmware/` does
+exactly that (see `docs/firmware.md`). The simulator models both
 (`SimulatedDriveboard(direction_aware_limits=True, version=26.0)`).
+
+### Firmware update
+
+The Move head tab has a **Firmware** panel: the version on the board, the shipped versions
+from `firmware/manifest.json` ("26.00: limit back-off", "18.07: original (restore)"), a PIN
+box and **Update firmware** (with a confirm). It needs `firmware_pin` set; the agent checks
+the PIN (5 wrong tries lock it for 5 minutes), every file's sha256, and that nothing is
+moving. Then it closes the serial port, runs the bundled avrdude (output shown live),
+reconnects and checks the reported version. CLI: `python -m greenhill_agent firmware list`
+and `... firmware flash 26.00 --port COM3`. See [`docs/firmware.md`](../docs/firmware.md).
 
 ### Edit this job (web queue only)
 
@@ -195,6 +207,7 @@ acceleration, so real runs take longer), laser and motion bounds, and any warnin
 | `agent.py` | Loads, starts and monitors jobs, and reports progress; trace, Initialize bed, limit recovery. |
 | `fit.py` | Fit check: shift a job that sticks out of the bed, or flag it as too big. |
 | `calibration.py` | The measured bed (`calibration.local.json`). |
+| `firmware.py` | Shipped firmware files (manifest, sha256 checks) and the avrdude command. |
 | `kiosk.py`, `kiosk.html` | FastAPI app and page. Loopback only, needs the kiosk header (blocks cross-site POSTs) and a loopback Host (blocks DNS rebinding). |
 
 ## Changes from the old driveboardapp

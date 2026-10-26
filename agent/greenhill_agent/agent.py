@@ -8,6 +8,7 @@ Everything else here (polling, loading, progress) never moves the machine.
 from __future__ import annotations
 
 import dataclasses
+import hmac
 import logging
 import threading
 import time
@@ -19,6 +20,7 @@ from urllib.parse import quote
 from .calibration import BedCalibration, CalibrationStore
 from .compiler import CompiledJob, JobValidationError, compile_job, estimate, format_duration
 from .driveboard.protocol import LIMIT_STOP_KEYS, STOP_MESSAGES
+from .firmware import FirmwareError, FirmwareStore, Runner, subprocess_runner
 from .fit import fit_to_bed, shift_job
 from .jobsource import JobSource, JobSourceError, RemoteFlags
 from .preview import bed_svg, job_bounds, thumbnail_svg
@@ -27,6 +29,9 @@ from .ops import Absolute, Move, SetFeedrate, SetIntensity
 from .profile import MachineProfile
 
 REPLACED_NOTE = "Replaced by an edited copy"  # set by public.staff_replace_job
+PIN_MAX_FAILURES = 5  # wrong firmware PINs allowed per PIN_WINDOW seconds
+PIN_WINDOW = 300.0
+RESTORE_VERSION = "18.07"
 
 log = logging.getLogger(__name__)
 
@@ -92,7 +97,9 @@ class Agent:
     def __init__(self, machine: Machine, source: JobSource, profile: MachineProfile, *,
                  auto_load: bool = True, clock: Callable[[], float] = time.monotonic,
                  calibration: CalibrationStore | None = None, init_poll: float = 0.05,
-                 publish_bed_size: bool = True) -> None:
+                 publish_bed_size: bool = True, firmware: FirmwareStore | None = None,
+                 firmware_runner: Runner | None = None,
+                 firmware_reconnect_timeout: float = 30.0) -> None:
         self.machine = machine
         # False for --simulate: a simulated bed must never become the live site's bed size
         self.publish_bed_size = publish_bed_size
@@ -114,6 +121,20 @@ class Agent:
         self._last_motion: str | None = None  # "job" or "manual": what was moving last
         self._abort_init = threading.Event()
         self._bed_thread: threading.Thread | None = None
+        # firmware update (kiosk, teacher PIN)
+        self.firmware_error: str | None = None
+        if firmware is None:
+            try:
+                firmware = FirmwareStore()
+            except FirmwareError as e:  # updates unavailable, everything else works
+                self.firmware_error = str(e)
+        self.firmware = firmware
+        self._fw_runner: Runner = firmware_runner or subprocess_runner
+        self._fw_reconnect_timeout = firmware_reconnect_timeout
+        self._fw_log: list[str] = []
+        self._fw_result: dict[str, Any] | None = None
+        self._pin_failures: list[float] = []
+        self._fw_thread: threading.Thread | None = None
         self.lock = threading.RLock()
         self.state = AgentState()
         self._queue_cache: list[dict[str, Any]] = []
@@ -160,11 +181,14 @@ class Agent:
                 self._homed = self._seen_clean = self._limit_active = False
                 if self._activity in ("home", "recover", "trace"):
                     self._activity = None
-            if not st.connected and self.state.run_state == "idle" and self._activity != "calibrate":
+            # the bed-init and firmware threads handle the machine themselves (a firmware
+            # update has the port closed on purpose: never reconnect under avrdude)
+            own_thread = self._activity in ("calibrate", "firmware")
+            if not st.connected and self.state.run_state == "idle" and not own_thread:
                 self._try_reconnect()
             if self.state.run_state in ("running", "paused"):
                 self._watch_running(st)
-            elif self._activity != "calibrate":  # the bed-init thread handles its own moves
+            elif not own_thread:
                 self._watch_activity(st)
                 self._watch_limits(st)
 
@@ -719,6 +743,7 @@ class Agent:
 
     def _activity_blockers(self) -> list[str]:
         return {"calibrate": ["Bed initialization is running"],
+                "firmware": ["A firmware update is running"],
                 "home": ["The head is homing"],
                 "recover": ["The head is getting off a limit switch"],
                 "trace": ["The head is tracing the job's outline"]}.get(self._activity or "", [])
@@ -903,6 +928,140 @@ class Agent:
                 self._limit_active = True  # we handled any switch ourselves
                 self._say(f"Bed initialization failed: {e}", "error")
 
+    # ------------------------------------------------------------------ firmware update
+
+    def firmware_blockers(self) -> list[str]:
+        with self.lock:
+            why: list[str] = []
+            if not self.profile.firmware_pin:
+                why.append("Ask a teacher to set firmware_pin to enable")
+            if self.firmware is None:
+                why.append(self.firmware_error or "No firmware files")
+            if self.state.run_state != "idle":
+                why.append("A job is running")
+            why.extend(self._activity_blockers())
+            st = self.machine.status()
+            if st.connected and st.busy:
+                why.append("The machine is busy")
+            return list(dict.fromkeys(why))
+
+    def _check_pin(self, pin: str) -> None:
+        """Server-side PIN check with a rate limit (the page only collects the PIN)."""
+        now = self._clock()
+        self._pin_failures = [t for t in self._pin_failures if now - t < PIN_WINDOW]
+        if len(self._pin_failures) >= PIN_MAX_FAILURES:
+            wait = int(PIN_WINDOW - (now - self._pin_failures[0])) + 1
+            raise AgentError(f"Too many wrong PINs. Try again in {wait} s.")
+        expected = self.profile.firmware_pin or ""
+        if not expected or not hmac.compare_digest(str(pin).encode(), expected.encode()):
+            self._pin_failures.append(now)
+            left = PIN_MAX_FAILURES - len(self._pin_failures)
+            raise AgentError("Wrong PIN." + (f" {left} tries left." if left else
+                                             " Too many wrong PINs; wait a few minutes."))
+        self._pin_failures.clear()
+
+    def flash_firmware(self, version: str, pin: str) -> None:
+        """Teacher-only: flash a shipped firmware version, then reconnect and verify it.
+
+        Release the port, run avrdude (output streamed to the kiosk log), reconnect, and
+        check the board reports the target version. Only when nothing is moving.
+        """
+        with self.lock:
+            if not self.profile.firmware_pin:
+                raise AgentError("Ask a teacher to set firmware_pin to enable firmware updates")
+            self._check_pin(pin)
+            why = [w for w in self.firmware_blockers()]
+            if why:
+                raise AgentError("Cannot update the firmware: " + "; ".join(why))
+            assert self.firmware is not None
+            port = self.machine.port or self.profile.serial_port
+            try:
+                cmd = self.firmware.command(version, port or "")  # verifies every checksum
+            except FirmwareError as e:
+                raise AgentError(str(e)) from e
+            self._activity = "firmware"
+            self._fw_log = []
+            self._fw_result = None
+            self._say(f"Updating the firmware to {version}... Don't turn off the laser.", "warning")
+            self._fw_thread = threading.Thread(target=self._flash_main, args=(cmd, version),
+                                               name="firmware", daemon=True)
+            self._fw_thread.start()
+
+    def _fw_line(self, line: str) -> None:
+        with self.lock:
+            self._fw_log.append(line)
+            del self._fw_log[:-400]
+
+    def _flash_main(self, cmd: list[str], version: str) -> None:
+        self._fw_line("Releasing the serial port...")
+        try:
+            self.machine.close()
+        except Exception as e:  # a dead port is fine: avrdude opens it fresh
+            self._fw_line(f"(closing the port: {e})")
+        self._fw_line("$ " + " ".join(cmd))
+        try:
+            rc = self._fw_runner(cmd, self._fw_line)
+        except Exception as e:
+            self._fw_line(f"could not run avrdude: {e}")
+            rc = -1
+        self._fw_line(f"avrdude finished with exit code {rc}. Reconnecting...")
+        fw = self._fw_reconnect()
+        ok = rc == 0 and fw is not None and abs(float(fw) - float(version)) < 0.005
+        restore = "" if version == RESTORE_VERSION else \
+            f" To go back to the original firmware, use Restore {RESTORE_VERSION}."
+        if ok:
+            msg, kind = (f"Firmware {version} is installed and running. Home the machine before "
+                         "carrying on."), "info"
+        elif rc != 0:
+            msg, kind = (f"Firmware update failed (avrdude exit code {rc}); see the log. The board "
+                         "may need flashing again." + restore), "error"
+        elif fw is None:
+            msg, kind = ("The firmware was written but the board is not answering. Check the USB "
+                         "cable and power, then try again." + restore), "error"
+        else:
+            msg, kind = (f"The board reports firmware {fw}, not {version}." + restore), "error"
+        self._fw_line(msg)
+        with self.lock:
+            self._activity = None
+            self._homed = False  # the board rebooted: position unknown
+            self._fw_result = {"ok": ok, "version": version, "reported": fw, "exit_code": rc,
+                               "suggest_restore": not ok and version != RESTORE_VERSION}
+            self._refit_loaded()  # a loaded job stays loaded; recompile it to be safe
+            self._say(msg, kind)
+
+    def _fw_reconnect(self) -> str | None:
+        """Reconnect after flashing (the Arduino reboots) and return the reported version."""
+        deadline = self._clock() + self._fw_reconnect_timeout
+        while self._clock() < deadline:
+            try:
+                self.machine.connect()
+                break
+            except Exception as e:
+                self._fw_line(f"waiting for the board: {e}")
+                time.sleep(min(1.0, max(0.0, deadline - self._clock())))
+        else:
+            return None
+        while self._clock() < deadline:
+            st = self.machine.status()
+            if st.connected and st.firmware_version:
+                self._fw_line(f"Board says firmware {st.firmware_version}.")
+                return st.firmware_version
+            time.sleep(0.05)
+        return None
+
+    def firmware_snapshot(self, st: MachineStatus) -> dict[str, Any]:
+        return {
+            "current": st.firmware_version,
+            "variant": self.firmware.variant if self.firmware else None,
+            "available": self.firmware.describe() if self.firmware else [],
+            "pin_set": bool(self.profile.firmware_pin),
+            "blockers": self.firmware_blockers(),
+            "busy": self._activity == "firmware",
+            "log": self._fw_log[-80:],
+            "result": self._fw_result,
+            "error": self.firmware_error,
+        }
+
     # ------------------------------------------------------------------ view
 
     def snapshot(self) -> dict[str, Any]:
@@ -936,4 +1095,5 @@ class Agent:
                 and st.connected and st.limit_hit,
                 "message_is_warning": self.state.message_is_warning,
                 "can_edit": self.source.supports_editing,
+                "firmware": self.firmware_snapshot(st),
             }

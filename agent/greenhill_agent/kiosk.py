@@ -109,6 +109,16 @@ def create_app(agent: Agent) -> FastAPI:
     def initialize_bed() -> JSONResponse:
         return act(agent.initialize_bed)
 
+    @app.post("/api/firmware/flash")
+    async def firmware_flash(request: Request) -> JSONResponse:
+        # PIN in the body, never the URL (URLs end up in logs and browser history)
+        try:
+            body = await request.json()
+            version, pin = str(body["version"]), str(body["pin"])
+        except Exception:
+            return JSONResponse({"ok": False, "error": "send version and pin"}, status_code=400)
+        return act(agent.flash_firmware, version, pin)
+
     @app.post("/api/jog")
     def jog(dx: float = 0.0, dy: float = 0.0) -> JSONResponse:
         return act(agent.jog, dx, dy)

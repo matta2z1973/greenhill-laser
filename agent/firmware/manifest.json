@@ -1,0 +1,25 @@
+{
+  "variant": "driveboardusb",
+  "mcu": "atmega328p",
+  "versions": [
+    {
+      "version": "26.00",
+      "file": "driveboardusb-26.00.hex",
+      "label": "limit back-off",
+      "description": "Direction-aware limit switches: a pressed switch only stops motion toward it, so the agent can move the head off a switch without homing. Built from firmware/src with avr-gcc 7.3.0.",
+      "sha256": "543691564275f781f857af4fb7cadf2dc41a456144097b8ec15aa819aa25686a"
+    },
+    {
+      "version": "18.07",
+      "file": "driveboardusb-18.07.hex",
+      "label": "original (restore)",
+      "description": "The original driveboardapp firmware.driveboardusb.hex, unchanged.",
+      "sha256": "95004788490b5533e9d9d06ada9e5e2202441864359bb25af6b9f1c95877901e"
+    }
+  ],
+  "tools_win": {
+    "avrdude.conf": "c825a38ce34e66834500193ba68e8c8824a68d998bd456e33d95cc201ad8d4bb",
+    "avrdude.exe": "38ebe125c535fd2aeb6926f990a240e69234263ac49dc303d96c87bff3c6ddb2",
+    "libusb0.dll": "ee7c1b141bee34a4b1d819ed48c84c859e8dd44bcae577b456f60e3fc359c80c"
+  }
+}

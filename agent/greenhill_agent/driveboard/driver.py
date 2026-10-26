@@ -402,6 +402,11 @@ class DriveboardMachine(Machine):
             self._start_homing()
             return True
 
+    @property
+    def port(self) -> str | None:
+        with self.lock:
+            return getattr(self.device, "port", None)
+
     def limit_backoff_supported(self) -> bool:
         """Can the firmware move off a pressed switch without homing (direction-aware limits)?"""
         if self._limit_backoff is not None:

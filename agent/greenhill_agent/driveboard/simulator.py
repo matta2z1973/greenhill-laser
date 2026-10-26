@@ -49,6 +49,7 @@ class SimulatedDriveboard:
         # off it). True: the planned firmware change, a switch only stops motion toward it,
         # so the head can simply move away (report version >= 26 with it).
         self.direction_aware_limits = direction_aware_limits
+        self.port = "SIM"
         self.door_open = False
         self.chiller_off = False
         self.hold = False  # True = machine stalls (never consumes), for flow-control tests

@@ -249,33 +249,53 @@ ISR(TIMER1_COMPA_vect) {
       if (SENSE_DOOR_OPEN || SENSE_CHILLER_OFF) {
         control_laser_intensity(0);
       }
-      // stop program when any limit is hit
-      if (SENSE_X1_LIMIT) {
-        stepper_request_stop(STOPERROR_LIMIT_HIT_X1);
-        busy = false;
-        return;
-      } else if (SENSE_X2_LIMIT) {
-        stepper_request_stop(STOPERROR_LIMIT_HIT_X2);
-        busy = false;
-        return;
-      } else if (SENSE_Y1_LIMIT) {
-        stepper_request_stop(STOPERROR_LIMIT_HIT_Y1);
-        busy = false;
-        return;
-      }else if (SENSE_Y2_LIMIT) {
-        stepper_request_stop(STOPERROR_LIMIT_HIT_Y2);
-        busy = false;
-        return;
+      // Stop when the step about to be pulsed goes further into a pressed limit.
+      // Direction-aware (Greenhill, VERSION 2600): X1/Y1/Z1 sit at the negative end
+      // (homing drives toward -X/-Y, homing_delimit backs X1 off with +X), so X1 only
+      // stops -X steps and X2 only +X steps; the head can move off a switch it is on.
+      // out_bits holds the pending step (pulsed below); undoing the invert mask gives
+      // the block's direction bits, read the same way as the position tracking:
+      // direction bit set = moving toward negative.
+      uint8_t pending_dir = out_bits ^ INVERT_DIRECTION_MASK;
+      if ((out_bits >> X_STEP_BIT) & 1) {
+        if ((pending_dir >> X_DIRECTION_BIT) & 1) {
+          if (SENSE_X1_LIMIT) {
+            stepper_request_stop(STOPERROR_LIMIT_HIT_X1);
+            busy = false;
+            return;
+          }
+        } else if (SENSE_X2_LIMIT) {
+          stepper_request_stop(STOPERROR_LIMIT_HIT_X2);
+          busy = false;
+          return;
+        }
+      }
+      if ((out_bits >> Y_STEP_BIT) & 1) {
+        if ((pending_dir >> Y_DIRECTION_BIT) & 1) {
+          if (SENSE_Y1_LIMIT) {
+            stepper_request_stop(STOPERROR_LIMIT_HIT_Y1);
+            busy = false;
+            return;
+          }
+        } else if (SENSE_Y2_LIMIT) {
+          stepper_request_stop(STOPERROR_LIMIT_HIT_Y2);
+          busy = false;
+          return;
+        }
       }
       #ifdef ENABLE_3AXES
-        else if (SENSE_Z1_LIMIT) {
-          stepper_request_stop(STOPERROR_LIMIT_HIT_Z1);
-          busy = false;
-          return;
-        } else if (SENSE_Z2_LIMIT) {
-          stepper_request_stop(STOPERROR_LIMIT_HIT_Z2);
-          busy = false;
-          return;
+        if ((out_bits >> Z_STEP_BIT) & 1) {
+          if ((pending_dir >> Z_DIRECTION_BIT) & 1) {
+            if (SENSE_Z1_LIMIT) {
+              stepper_request_stop(STOPERROR_LIMIT_HIT_Z1);
+              busy = false;
+              return;
+            }
+          } else if (SENSE_Z2_LIMIT) {
+            stepper_request_stop(STOPERROR_LIMIT_HIT_Z2);
+            busy = false;
+            return;
+          }
         }
       #endif
     }

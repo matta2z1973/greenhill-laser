@@ -121,6 +121,41 @@ def cmd_compile(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_firmware(args: argparse.Namespace) -> int:
+    """Manual firmware tools. `flash` runs avrdude directly: close the agent first (only
+    one program can use the port), and prefer the kiosk's Update firmware button."""
+    from .firmware import FirmwareError, FirmwareStore, subprocess_runner
+
+    try:
+        store = FirmwareStore(args.dir) if args.dir else FirmwareStore()
+    except FirmwareError as e:
+        print(e, file=sys.stderr)
+        return 2
+    if args.action == "list":
+        print(f"Firmware for {store.variant} ({store.mcu}) in {store.folder}:")
+        for v in store.describe():
+            state = "ok" if v["ok"] else f"NOT USABLE: {v['error']}"
+            print(f"  {v['version']}: {v['label']}  [{v['file']}, {state}]")
+        try:
+            store.verified_tools()
+            print("  avrdude: ok")
+        except FirmwareError as e:
+            print(f"  avrdude: NOT USABLE: {e}")
+        return 0
+    if not args.version or not args.port:
+        print("usage: firmware flash <version> --port COM3", file=sys.stderr)
+        return 2
+    try:
+        cmd = store.command(args.version, args.port)
+    except FirmwareError as e:
+        print(e, file=sys.stderr)
+        return 1
+    print(" ".join(cmd))
+    if not args.yes and input(f"Flash {args.version} to the board on {args.port}? [y/N] ").lower() != "y":
+        return 1
+    return subprocess_runner(cmd, print)
+
+
 def cmd_list_ports(args: argparse.Namespace) -> int:
     from .transport import list_serial_ports
 
@@ -157,6 +192,14 @@ def main(argv: list[str] | None = None) -> int:
 
     lp = sub.add_parser("list-ports", help="list serial ports")
     lp.set_defaults(fn=cmd_list_ports)
+
+    fw = sub.add_parser("firmware", help="list or flash the shipped Driveboard firmware")
+    fw.add_argument("action", choices=["list", "flash"])
+    fw.add_argument("version", nargs="?", help="e.g. 26.00 or 18.07 (flash)")
+    fw.add_argument("--port", help="serial port, e.g. COM3 (flash)")
+    fw.add_argument("--yes", action="store_true", help="don't ask for confirmation")
+    fw.add_argument("--dir", type=Path, help=argparse.SUPPRESS)
+    fw.set_defaults(fn=cmd_firmware)
 
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,

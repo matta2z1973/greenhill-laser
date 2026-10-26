@@ -70,7 +70,17 @@ Only one program can talk to the Lasersaur at a time.
 4. Then test-engrave an image with sharp vertical edges to check the two-direction raster
    lines up (see `raster_bidir_offset_mm` in `agent/README.md` if rows look doubled).
 
-## 6. Make it hands-off
+## 6. Teacher PIN and firmware (optional)
+
+- Open `C:\GreenhillLaser\agent\profile.local.json` in Notepad and add a line
+  `"firmware_pin": "...",` with a PIN of your choice (in quotes, at least 4 characters). Keep it to
+  teachers. Without it the kiosk's firmware panel stays disabled.
+- **Only after the first successful test cuts**, a teacher can update the firmware to
+  **26.00 (limit back-off)** from the Move head tab, so a limit hit no longer needs a homing
+  run. Follow the supervised first-flash checklist in [`docs/firmware.md`](firmware.md);
+  **18.07** restores the original at any time.
+
+## 7. Make it hands-off
 
 - **Power settings:** set the PC to never sleep while plugged in (Settings → System →
   Power), or the queue stops being picked up.
