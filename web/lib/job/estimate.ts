@@ -34,10 +34,17 @@ export function estimatePass(pass: Pass, machine: Pick<MachineProfile, "seekRate
             return { w: b.maxX - b.minX, h: b.maxY - b.minY };
           })
         : pass.images.map((img) => ({ w: img.width, h: img.height }));
+    const vertical = pass.direction === "vertical";
+    const oneWay = pass.bidirectional === false;
     for (const { w, h } of boxes) {
       if (!(w > 0 && h > 0)) continue;
-      const lines = Math.ceil(h / pass.pxsize);
-      minutes += (lines * (w + 2 * machine.rasterLeadIn)) / pass.speed;
+      // Lines run along x (stepping down in y), or along y for vertical.
+      const across = vertical ? w : h;
+      const along = (vertical ? h : w) + 2 * machine.rasterLeadIn;
+      const lines = Math.ceil(across / pass.pxsize);
+      minutes += (lines * along) / pass.speed;
+      // One-direction: every line also travels back, laser off, before the next.
+      if (oneWay) minutes += (lines * along) / machine.seekRate;
     }
   }
   return minutes * 60 * repeat;

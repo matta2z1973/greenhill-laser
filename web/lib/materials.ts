@@ -194,8 +194,8 @@ export function validateMaterial(m: Material, maxSpeed = 8000): string[] {
   };
   check("Cut", m.cut);
   check("Score", m.score);
-  check("Engrave", m.engrave);
-  check("Photo engrave", m.image);
+  check("Raster", m.engrave);
+  check("Photo raster", m.image);
   return errors;
 }
 

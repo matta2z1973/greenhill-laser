@@ -4,12 +4,13 @@ import { useEffect, useRef } from "react";
 import { usePreview } from "@/lib/editor/previewStore";
 import { useEditor } from "@/lib/editor/store";
 import { useView } from "@/lib/editor/viewStore";
-import { DEFAULT_MACHINE } from "@/lib/machine";
+import { useBed } from "@/lib/editor/bedStore";
 import { drawGrid, drawPreview, drawRuler, prepCanvas } from "./draw";
 import { useFabricStage } from "./useFabricStage";
 
 const RULER = 22;
-const BED = { width: DEFAULT_MACHINE.bedWidth, height: DEFAULT_MACHINE.bedHeight };
+/** Current bed (measured or built-in), read at draw time so a measurement redraws the grid. */
+const bedNow = () => ({ width: useBed.getState().bed.width, height: useBed.getState().bed.height });
 
 /** Bed grid + Fabric canvas + toolpath overlay, framed by mm rulers. */
 export function CanvasStage() {
@@ -28,11 +29,11 @@ export function CanvasStage() {
       const { vpt, size } = useView.getState();
       if (!size.width) return;
       const grid = gridRef.current && prepCanvas(gridRef.current, size.width, size.height);
-      if (grid) drawGrid(grid, vpt, size, BED);
+      if (grid) drawGrid(grid, vpt, size, bedNow());
       const rx = rulerXRef.current && prepCanvas(rulerXRef.current, size.width, RULER);
-      if (rx) drawRuler(rx, "x", vpt, size.width, RULER, BED);
+      if (rx) drawRuler(rx, "x", vpt, size.width, RULER, bedNow());
       const ry = rulerYRef.current && prepCanvas(rulerYRef.current, RULER, size.height);
-      if (ry) drawRuler(ry, "y", vpt, size.height, RULER, BED);
+      if (ry) drawRuler(ry, "y", vpt, size.height, RULER, bedNow());
       const overlay = overlayRef.current && prepCanvas(overlayRef.current, size.width, size.height);
       const data = usePreview.getState().data;
       if (overlay && useEditor.getState().preview && data) drawPreview(overlay, data.job, vpt, data.images);
@@ -42,6 +43,7 @@ export function CanvasStage() {
       useView.subscribe((s, p) => (s.vpt !== p.vpt || s.size !== p.size) && draw()),
       usePreview.subscribe((s, p) => s.data !== p.data && draw()),
       useEditor.subscribe((s, p) => s.preview !== p.preview && draw()),
+      useBed.subscribe(() => draw()),
     ];
     return () => unsubs.forEach((u) => u());
   }, []);

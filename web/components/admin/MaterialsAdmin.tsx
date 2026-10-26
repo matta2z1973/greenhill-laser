@@ -164,7 +164,7 @@ export function MaterialsAdmin() {
                     {m.name} {m.active === false && <span className="ml-1 rounded bg-stone-200 px-1.5 py-0.5 text-[11px] font-semibold">hidden</span>}
                   </p>
                   <p className="text-xs text-stone-500">
-                    {m.id} · {m.thickness} mm · cut {m.cut.speed} mm/min @ {m.cut.power}% · engrave {m.engrave.speed} @ {m.engrave.power}%
+                    {m.id} · {m.thickness} mm · cut {m.cut.speed} mm/min @ {m.cut.power}% · raster {m.engrave.speed} @ {m.engrave.power}%
                   </p>
                 </div>
                 <Button size="sm" onClick={() => setOpen(open === m.id ? null : m.id)}>

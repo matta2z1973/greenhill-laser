@@ -9,6 +9,7 @@ import { findById, type OperationRow, type OperationType, type SceneObject } fro
 import { PASS_COLORS } from "../canvas/draw";
 import { Icon } from "../../ui/Icon";
 import { NumberField } from "../../ui/NumberField";
+import { RasterOptions } from "./RasterOptions";
 
 const VECTOR_OPS: OperationType[] = ["cut", "score", "engrave", "ignore"];
 const IMAGE_OPS: OperationType[] = ["engrave", "ignore"];
@@ -16,7 +17,7 @@ const IMAGE_OPS: OperationType[] = ["engrave", "ignore"];
 const HELP: Record<OperationType, string> = {
   cut: "Cuts all the way through along the lines.",
   score: "Marks a light line on the surface.",
-  engrave: "Fills in the shape by scanning back and forth.",
+  engrave: "Fills the shape or photo by scanning back and forth.",
   ignore: "The laser skips this color.",
 };
 
@@ -106,6 +107,7 @@ export function StepRow({ row, objects, number, dragging, handleProps }: Props) 
               )}
             </div>
           )}
+          {row.operation === "engrave" && <RasterOptions row={row} objects={objects} />}
         </div>
       )}
     </div>

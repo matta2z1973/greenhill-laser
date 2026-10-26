@@ -14,7 +14,15 @@ export interface VectorPass extends PassBase {
   polylines: JobPt[][];
 }
 
-export interface EngraveFillPass extends PassBase {
+/** Optional raster options (docs/job-format.md § Raster options); omitted = the defaults. */
+export interface RasterOptions {
+  /** Default "horizontal". */
+  direction?: "horizontal" | "vertical";
+  /** Default true. */
+  bidirectional?: boolean;
+}
+
+export interface EngraveFillPass extends PassBase, RasterOptions {
   type: "engrave-fill";
   pxsize: number;
   /** Each polygon is a list of closed rings; even-odd fill across its rings. */
@@ -29,7 +37,7 @@ export interface JobImage {
   height: number;
 }
 
-export interface EngraveImagePass extends PassBase {
+export interface EngraveImagePass extends PassBase, RasterOptions {
   type: "engrave-image";
   pxsize: number;
   images: JobImage[];

@@ -8,7 +8,7 @@ import { matricesEqual, multiply, type Mat, type Pt } from "@/lib/geometry";
 import { currentLevel, useEditor } from "@/lib/editor/store";
 import { contextObjects } from "@/lib/sceneTree";
 import { screenToBed, useView } from "@/lib/editor/viewStore";
-import { DEFAULT_MACHINE } from "@/lib/machine";
+import { useBed } from "@/lib/editor/bedStore";
 import { isOffBed } from "@/lib/scene";
 import { DesignObject } from "./DesignObject";
 
@@ -23,7 +23,8 @@ export function useFabricStage(hostRef: RefObject<HTMLDivElement | null>, elRef:
     const host = hostRef.current;
     const el = elRef.current;
     if (!host || !el) return;
-    const bed = DEFAULT_MACHINE;
+    // Measured bed when the kiosk has one; read live so a late-arriving measurement applies.
+    const bed = () => ({ bedWidth: useBed.getState().bed.width, bedHeight: useBed.getState().bed.height });
 
     const canvas = new Canvas(el, {
       preserveObjectStacking: true,
@@ -46,8 +47,9 @@ export function useFabricStage(hostRef: RefObject<HTMLDivElement | null>, elRef:
       const w = canvas.getWidth();
       const h = canvas.getHeight();
       const margin = 36;
-      const z = Math.max(MIN_ZOOM, Math.min((w - 2 * margin) / bed.bedWidth, (h - 2 * margin) / bed.bedHeight));
-      canvas.setViewportTransform([z, 0, 0, z, (w - bed.bedWidth * z) / 2, (h - bed.bedHeight * z) / 2]);
+      const { bedWidth, bedHeight } = bed();
+      const z = Math.max(MIN_ZOOM, Math.min((w - 2 * margin) / bedWidth, (h - 2 * margin) / bedHeight));
+      canvas.setViewportTransform([z, 0, 0, z, (w - bedWidth * z) / 2, (h - bedHeight * z) / 2]);
       publishView();
     };
     const zoomAt = (factor: number, x: number, y: number) => {
@@ -120,7 +122,7 @@ export function useFabricStage(hostRef: RefObject<HTMLDivElement | null>, elRef:
           f.setSource(it.src);
           if (!matricesEqual(f.sceneMatrix(), it.world)) f.setSceneMatrix(it.world);
           f.set({ selectable: it.live, evented: it.live, opacity: it.live ? 1 : 0.3, hoverCursor: it.live ? null : "default" });
-          f.offBed = it.live && isOffBed(it.src, bed.bedWidth, bed.bedHeight, it.live ? parentWorld : undefined);
+          f.offBed = it.live && isOffBed(it.src, bed().bedWidth, bed().bedHeight, it.live ? parentWorld : undefined);
           if (canvas.getObjects().indexOf(f) !== index) canvas.moveObjectTo(f, index);
         });
         applySelection(state.selection);
@@ -210,6 +212,12 @@ export function useFabricStage(hostRef: RefObject<HTMLDivElement | null>, elRef:
     window.addEventListener("keyup", onKey);
 
     // Preview mode: show the design faded and non-interactive under the toolpaths.
+    // A measured bed arriving after load: re-fit the view and re-check what is off the bed.
+    const unsubBed = useBed.subscribe(() => {
+      fit();
+      reconcile();
+    });
+
     const unsubPreview = useEditor.subscribe((s, prev) => {
       if (s.preview === prev.preview) return;
       // Hide/restore the selection handles without changing the stored selection.
@@ -228,6 +236,7 @@ export function useFabricStage(hostRef: RefObject<HTMLDivElement | null>, elRef:
     return () => {
       unsubscribe();
       unsubPreview();
+      unsubBed();
       ro.disconnect();
       host.removeEventListener("pointerdown", onPointerDown, true);
       window.removeEventListener("pointermove", onPointerMove);

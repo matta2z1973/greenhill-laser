@@ -32,6 +32,13 @@ export function validateJob(job: GreenhillJob, machine: Pick<MachineProfile, "be
     }
     if (!isNum(pass.speed) || pass.speed <= 0) errors.push(`${name}: speed must be more than 0 mm/min.`);
     if (!isNum(pass.power) || pass.power < 0 || pass.power > 100) errors.push(`${name}: power must be between 0 and 100%.`);
+    if (pass.type === "engrave-fill" || pass.type === "engrave-image") {
+      // Optional raster options; the agent rejects anything but these values.
+      if (pass.direction !== undefined && pass.direction !== "horizontal" && pass.direction !== "vertical") {
+        errors.push(`${name}: line direction must be horizontal or vertical.`);
+      }
+      if (pass.bidirectional !== undefined && typeof pass.bidirectional !== "boolean") errors.push(`${name}: two-direction must be on or off.`);
+    }
     if (pass.repeat !== undefined && (!Number.isInteger(pass.repeat) || pass.repeat < 1)) {
       errors.push(`${name}: passes must be a whole number of 1 or more.`);
     }

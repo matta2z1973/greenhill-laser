@@ -18,7 +18,7 @@ export function QueuePage() {
   useEffect(() => {
     void load();
   }, [load]);
-  const viewer = profile ? { id: profile.id, isTeacher: isTeacher(profile) } : null;
+  const viewer = profile ? { id: profile.id, isTeacher: isTeacher(profile), role: profile.role } : null;
   const active = queue ? sortQueue(queue) : null;
   const finished = archive && onlyMine && viewer ? archive.filter((j) => j.ownerId === viewer.id) : archive;
   const thumb = (j: QueueJob) => (j.thumbnailPath ? (thumbs[j.thumbnailPath] ?? null) : null);

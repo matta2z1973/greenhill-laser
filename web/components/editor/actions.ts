@@ -3,13 +3,19 @@ import type { Pt } from "@/lib/geometry";
 import { useEditor } from "@/lib/editor/store";
 import { baseName, designToObjects, ImportError, importFile, placeOnBed } from "@/lib/import";
 import { buildJob, estimateJob, validateJob, type GreenhillJob } from "@/lib/job";
-import { DEFAULT_MACHINE } from "@/lib/machine";
+import { currentBed, currentProfile } from "@/lib/editor/bedStore";
 import { findMyQueuedCopy, submitJob, type DuplicateJob } from "@/lib/queue";
 import { objectsBounds, type SceneObject } from "@/lib/scene";
 import { renderThumbnail } from "@/lib/editor/thumbnail";
 import { saveDesign } from "@/lib/storage";
+import { getMyProfile } from "@/lib/auth";
+import { useJobEdit } from "@/lib/editor/jobEditStore";
+import { replaceEditedJob } from "@/lib/jobEdit";
+import { afterUpdateUrl } from "@/lib/jobEditModel";
+import { useSession } from "@/lib/sessionStore";
 
-const BED = { width: DEFAULT_MACHINE.bedWidth, height: DEFAULT_MACHINE.bedHeight };
+/** Measured bed (kiosk "Initialize bed") or the built-in size. */
+const bedRect = () => ({ width: currentBed().width, height: currentBed().height });
 
 /**
  * Import files and place them on the bed: centred on the drop point when dropped, otherwise
@@ -28,7 +34,7 @@ export async function importFiles(files: File[], dropAt: Pt | null = null) {
       const at: Pt = dropAt
         ? [dropAt[0] - (b.maxX - b.minX) / 2 + offset, dropAt[1] - (b.maxY - b.minY) / 2 + offset]
         : [10 + offset, 10 + offset];
-      const placed = placeOnBed(objs, at, BED, file.name);
+      const placed = placeOnBed(objs, at, bedRect(), file.name);
       added.push(...placed.objects);
       design.warnings.forEach((w) => toast("warn", w));
       if (placed.warning) toast("warn", placed.warning);
@@ -57,8 +63,8 @@ export async function prepareJob(): Promise<PreparedJob> {
     console.error(e);
     return { job: null, errors: [e instanceof Error ? e.message : "The job couldn't be prepared."] };
   }
-  const errors = validateJob(job, DEFAULT_MACHINE);
-  if (!job.passes.length) errors.unshift("Nothing to do yet: every step is set to Ignore. Choose Cut, Score or Engrave for at least one step.");
+  const errors = validateJob(job, currentProfile());
+  if (!job.passes.length) errors.unshift("Nothing to do yet: every step is set to Ignore. Choose Cut, Score or Raster for at least one step.");
   return { job, errors };
 }
 
@@ -109,7 +115,7 @@ export async function queueJob(ask: (dup: DuplicateJob) => Promise<DuplicateChoi
   try {
     const queued = await submitJob(
       job,
-      { designId: scene.id, designName: name, materialId: scene.materialId, estimatedSeconds: Math.round(estimateJob(job, DEFAULT_MACHINE).totalSeconds) },
+      { designId: scene.id, designName: name, materialId: scene.materialId, estimatedSeconds: Math.round(estimateJob(job, currentProfile()).totalSeconds) },
       { replaceJobId, thumbnail: await renderThumbnail(scene, { width: 720, height: 480 }).catch(() => null) },
     );
     const link = { href: "/queue", label: "See the queue" };
@@ -131,6 +137,8 @@ let saving = false;
 export async function saveCurrentDesign() {
   const { scene, toast } = useEditor.getState();
   if (saving) return;
+  // Editing a queued job (/edit) must not create or overwrite a saved design (Ctrl+S included).
+  if (useJobEdit.getState().ctx) return toast("info", "You're editing a queued job. Use Update job to send the changes — saved designs aren't changed.");
   if (!scene.objects.length) return toast("info", "Add something to the bed before saving.");
   saving = true;
   try {
@@ -141,5 +149,33 @@ export async function saveCurrentDesign() {
     toast("error", e instanceof Error ? e.message : "Couldn't save the design.");
   } finally {
     saving = false;
+  }
+}
+
+/**
+ * "Update job" when editing someone's waiting job (/edit): build + validate, send the new version
+ * (it keeps the original's place in line), then go back to the kiosk or the queue.
+ * Returns errors to show; on success the page navigates away.
+ */
+export async function updateEditedJob(): Promise<string[]> {
+  const ctx = useJobEdit.getState().ctx;
+  if (!ctx) return [];
+  const prepared = await prepareJob();
+  if (!prepared.job || prepared.errors.length) return prepared.errors;
+  const profile = useSession.getState().profile ?? (await getMyProfile().catch(() => null));
+  if (!profile) return ["You've been signed out. Please sign in again."];
+  const { scene } = useEditor.getState();
+  const name = scene.name.trim() || ctx.job.name;
+  const job = { ...prepared.job, name }; // the kiosk shows the name inside the job file
+  try {
+    const newId = await replaceEditedJob(ctx.job, job, { id: profile.id, role: profile.role }, {
+      name,
+      estSeconds: Math.round(estimateJob(job, currentProfile()).totalSeconds),
+      thumbnail: await renderThumbnail(scene, { width: 720, height: 480 }).catch(() => null),
+    });
+    window.location.assign(afterUpdateUrl(newId, ctx.fromKiosk));
+    return [];
+  } catch (e) {
+    return [e instanceof Error ? e.message : "The job couldn't be updated."];
   }
 }

@@ -3,6 +3,7 @@
  * There is intentionally no function that starts a job: cuts start only at the machine.
  */
 import type { GreenhillJob } from "./job/types";
+import { bedFromMachine, type BedSize } from "./machine";
 import { materialUuid } from "./materials";
 import {
   ACTIVE_STATUSES,
@@ -50,7 +51,7 @@ export interface DuplicateJob {
 }
 
 const JOB_COLUMNS =
-  "id, name, owner_id, est_seconds, status, progress, stop_requested, error, queued_at, started_at, finished_at, thumbnail_path, job_path, queue_position, owner:profiles(full_name, email), material:materials(name)";
+  "id, name, owner_id, est_seconds, status, progress, stop_requested, error, queued_at, started_at, finished_at, thumbnail_path, job_path, queue_position, note, owner:profiles(full_name, email), material:materials(name)";
 const THUMBS = "job-thumbs";
 export const MACHINE_ID = "lasersaur";
 
@@ -172,6 +173,13 @@ export async function thumbnailUrls(paths: string[]): Promise<Record<string, str
     if (hit) out[p] = hit.url;
   }
   return out;
+}
+
+/** Measured bed size from the kiosk's "Initialize bed", or the built-in size. */
+export async function getBedSize(): Promise<BedSize> {
+  const { data, error } = await getSupabase().from("machines").select("bed_width_mm, bed_height_mm, bed_calibrated_at").eq("id", MACHINE_ID).maybeSingle();
+  if (error) throw new Error(friendlyQueueError(error.message, "The laser's bed size couldn't be loaded."));
+  return bedFromMachine(data);
 }
 
 export async function getMachine(): Promise<MachineView> {

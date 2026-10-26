@@ -10,8 +10,8 @@ type Section = "cut" | "score" | "engrave" | "image";
 const SECTIONS: { key: Section; label: string }[] = [
   { key: "cut", label: "Cut" },
   { key: "score", label: "Score" },
-  { key: "engrave", label: "Engrave (filled shapes)" },
-  { key: "image", label: "Engrave (photos)" },
+  { key: "engrave", label: "Raster (filled shapes)" },
+  { key: "image", label: "Raster (photos)" },
 ];
 
 interface Props {

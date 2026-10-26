@@ -56,7 +56,7 @@ export function designToObjects(design: ImportedDesign, name: string, idGen: () 
     objects = g.children.map((c) => ({ ...c, matrix: compose(g.matrix, c.matrix) }));
   }
   if (!objects.length || isEmptyBounds(objectsBounds(objects))) {
-    throw new ImportError(`We couldn't find anything to cut or engrave in "${name}".`);
+    throw new ImportError(`We couldn't find anything for the laser to cut or raster in "${name}".`);
   }
   const top = objects.length === 1 ? { ...objects[0], name } : makeGroup(objects, name, idGen());
   const b = objectsBounds([top]);

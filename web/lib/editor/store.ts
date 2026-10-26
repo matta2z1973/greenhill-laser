@@ -55,7 +55,7 @@ interface EditorState {
   ungroupSelected(): void;
   enterGroup(id: string): void;
   exitGroup(): void;
-  setRow(id: string, patch: Partial<Pick<OperationRow, "speed" | "power" | "passes" | "pxsize">>, field: string): void;
+  setRow(id: string, patch: Partial<Pick<OperationRow, "speed" | "power" | "passes" | "pxsize" | "direction" | "bidirectional" | "photo">>, field: string): void;
   setRowOperation(id: string, op: OperationType): void;
   reorderRows(from: number, to: number): void;
   /** Recolour the selected shapes so they run in another step; null = a new step of their own. */

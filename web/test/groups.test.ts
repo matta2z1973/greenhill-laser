@@ -157,7 +157,7 @@ describe("scene format", () => {
 describe("steps panel helpers", () => {
   it("summarises a collapsed step", () => {
     expect(stepSummary({ operation: "cut", speed: 900, power: 90, passes: 1, pxsize: 0.2 })).toBe("Cut · 900 mm/min · 90%");
-    expect(stepSummary({ operation: "engrave", speed: 6000, power: 30, passes: 2, pxsize: 0.15 })).toBe("Engrave · 6000 mm/min · 30% · 0.15 mm gap · 2 passes");
+    expect(stepSummary({ operation: "engrave", speed: 6000, power: 30, passes: 2, pxsize: 0.15 })).toBe("Raster · 6000 mm/min · 30% · 0.15 mm gap · 2 passes");
     expect(stepSummary({ operation: "ignore", speed: 1, power: 1, passes: 1, pxsize: 1 })).toMatch(/^Ignore/);
   });
 

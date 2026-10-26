@@ -8,6 +8,6 @@ const Editor = dynamic(() => import("./Editor"), {
   loading: () => <div className="grid h-dvh place-items-center bg-stone-100 text-sm text-stone-500">Loading the design editor…</div>,
 });
 
-export function EditorLoader() {
-  return <Editor />;
+export function EditorLoader({ mode = "design" }: { mode?: "design" | "job" }) {
+  return <Editor mode={mode} />;
 }

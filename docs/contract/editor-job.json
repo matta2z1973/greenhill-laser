@@ -9,7 +9,7 @@
    "speed": 6000,
    "power": 35,
    "repeat": 1,
-   "label": "Engrave – illustrator.svg (image 1)",
+   "label": "Raster – illustrator.svg (image 1)",
    "pxsize": 0.15,
    "images": [
     {
@@ -26,7 +26,7 @@
    "speed": 6000,
    "power": 35,
    "repeat": 1,
-   "label": "Engrave – illustrator.svg (image 2)",
+   "label": "Raster – illustrator.svg (image 2)",
    "pxsize": 0.15,
    "images": [
     {
@@ -43,7 +43,7 @@
    "speed": 6000,
    "power": 35,
    "repeat": 1,
-   "label": "Engrave – nodpi.png",
+   "label": "Raster – nodpi.png",
    "pxsize": 0.15,
    "images": [
     {
@@ -60,7 +60,7 @@
    "speed": 6000,
    "power": 30,
    "repeat": 1,
-   "label": "Engrave – Red",
+   "label": "Raster – Red",
    "pxsize": 0.2,
    "polygons": [
     [

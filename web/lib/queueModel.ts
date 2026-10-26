@@ -40,6 +40,8 @@ export interface QueueJob {
   thumbnailPath: string | null;
   /** Place in line (the kiosk can move jobs); separate from when it was sent. */
   queuePosition: string;
+  /** Short note, e.g. "Edited at the laser". */
+  note: string | null;
 }
 
 /** A `jobs` row with embedded `owner:profiles(...)` and `material:materials(name)`. */
@@ -57,6 +59,7 @@ export interface JobRow {
   finished_at: string | null;
   thumbnail_path?: string | null;
   queue_position?: string | null;
+  note?: string | null;
   owner?: { full_name: string | null; email: string } | null;
   material?: { name: string } | null;
 }
@@ -80,6 +83,7 @@ export function jobFromRow(r: JobRow): QueueJob {
     finishedAt: r.finished_at,
     thumbnailPath: r.thumbnail_path ?? null,
     queuePosition: r.queue_position ?? r.queued_at,
+    note: r.note?.trim() || null,
   };
 }
 

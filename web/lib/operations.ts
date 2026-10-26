@@ -89,15 +89,20 @@ export function rowLabel(row: OperationRow, objects: SceneObject[]): string {
 export const OPERATION_LABEL: Record<OperationType, string> = {
   cut: "Cut",
   score: "Score",
-  engrave: "Engrave",
+  engrave: "Raster",
   ignore: "Ignore",
 };
 
 /** One-line summary for a collapsed step tile, e.g. "Cut · 900 mm/min · 90%". */
-export function stepSummary(row: Pick<OperationRow, "operation" | "speed" | "power" | "passes" | "pxsize">): string {
+export function stepSummary(row: Pick<OperationRow, "operation" | "speed" | "power" | "passes" | "pxsize" | "direction" | "bidirectional" | "photo">): string {
   if (row.operation === "ignore") return "Ignore · the laser skips this";
   const parts = [OPERATION_LABEL[row.operation], `${row.speed} mm/min`, `${row.power}%`];
-  if (row.operation === "engrave") parts.push(`${row.pxsize} mm gap`);
+  if (row.operation === "engrave") {
+    parts.push(`${row.pxsize} mm gap`);
+    if (row.direction === "vertical") parts.push("vertical");
+    if (row.bidirectional === false) parts.push("one-direction");
+    if (row.photo?.mode === "dither") parts.push("dithered");
+  }
   if (row.passes > 1) parts.push(`${row.passes} passes`);
   return parts.join(" · ");
 }

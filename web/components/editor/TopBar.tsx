@@ -8,16 +8,19 @@ import { Button } from "../ui/Button";
 import { Logo } from "../app/AppHeader";
 import { UserNav } from "../app/UserNav";
 import type { DuplicateJob } from "@/lib/queue";
-import { downloadJob, importFiles, queueJob, saveCurrentDesign, type DuplicateChoice } from "./actions";
+import { downloadJob, importFiles, queueJob, saveCurrentDesign, updateEditedJob, type DuplicateChoice } from "./actions";
 
 interface Props {
+  /** "job" = editing someone's waiting job: Update job instead of Queue job, no design saving. */
+  mode?: "design" | "job";
   onErrors(errors: string[]): void;
   onOpen(): void;
   /** Asked when this design is already in the student's queue. */
   onDuplicate(dup: DuplicateJob): Promise<DuplicateChoice>;
 }
 
-export function TopBar({ onErrors, onOpen, onDuplicate }: Props) {
+export function TopBar({ mode = "design", onErrors, onOpen, onDuplicate }: Props) {
+  const editingJob = mode === "job";
   const name = useEditor((s) => s.scene.name);
   const canUndo = useEditor((s) => s.past.length > 0);
   const canRedo = useEditor((s) => s.future.length > 0);
@@ -30,7 +33,7 @@ export function TopBar({ onErrors, onOpen, onDuplicate }: Props) {
 
   const run = async (kind: "download" | "queue") => {
     setBusy(kind);
-    const errors = kind === "download" ? await downloadJob() : await queueJob(onDuplicate);
+    const errors = kind === "download" ? await downloadJob() : editingJob ? await updateEditedJob() : await queueJob(onDuplicate);
     setBusy(null);
     if (errors.length) onErrors(errors);
   };
@@ -69,9 +72,14 @@ export function TopBar({ onErrors, onOpen, onDuplicate }: Props) {
             void importFiles(files);
           }}
         />
-        <Button variant="ghost" icon="newDoc" label="New design" onClick={() => (!hasObjects || confirm("Start a new design? Unsaved changes will be lost.")) && newDesign()} />
-        <Button variant="ghost" icon="folder" label="My designs" onClick={onOpen} />
-        <Button variant="ghost" icon="save" label="Save design (Ctrl+S)" onClick={() => void saveCurrentDesign()} />
+        {/* Editing a queued job never touches anyone's saved designs. */}
+        {!editingJob && (
+          <>
+            <Button variant="ghost" icon="newDoc" label="New design" onClick={() => (!hasObjects || confirm("Start a new design? Unsaved changes will be lost.")) && newDesign()} />
+            <Button variant="ghost" icon="folder" label="My designs" onClick={onOpen} />
+            <Button variant="ghost" icon="save" label="Save design (Ctrl+S)" onClick={() => void saveCurrentDesign()} />
+          </>
+        )}
       </div>
 
       <div className="flex items-center gap-1 border-l border-stone-200 pl-3">
@@ -94,7 +102,7 @@ export function TopBar({ onErrors, onOpen, onDuplicate }: Props) {
           {busy === "download" ? "Preparing…" : "Download"}
         </Button>
         <Button variant="primary" icon="send" onClick={() => void run("queue")} disabled={busy !== null}>
-          {busy === "queue" ? "Queueing…" : "Queue job"}
+          {editingJob ? (busy === "queue" ? "Updating…" : "Update job") : busy === "queue" ? "Queueing…" : "Queue job"}
         </Button>
         <div className="ml-1 border-l border-stone-200 pl-2">
           <UserNav />

@@ -16,6 +16,7 @@ import {
   type Mat,
   type Polyline,
 } from "./geometry";
+import type { PhotoOptions, RasterDirection } from "./image/photo";
 
 export interface VectorShape {
   /** Normalised "#RRGGBB" or null when not stroked / filled. */
@@ -72,6 +73,13 @@ export interface OperationRow {
   power: number; // %
   passes: number; // → job `repeat`
   pxsize: number; // mm, engraves only
+  // Raster ("engrave") options — optional so older scenes load unchanged; absent = default.
+  /** Lines run along x ("horizontal", default) or along y ("vertical"). */
+  direction?: RasterDirection;
+  /** true (default): alternate lines go opposite ways. false: one direction, cleanest edges. */
+  bidirectional?: boolean;
+  /** Image rows only: dithering, brightness/contrast, invert (baked into the PNG). */
+  photo?: Partial<PhotoOptions>;
 }
 
 export const SCENE_VERSION = 2;

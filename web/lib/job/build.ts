@@ -5,7 +5,8 @@
 import { apply, axisScales, boundsOfBox, closeRing, roundMm, roundPt, type Mat, type Pt } from "../geometry";
 import { rowLabel, OPERATION_LABEL } from "../operations";
 import { leaves, type ImageObject, type OperationRow, type Scene, type SceneObject } from "../scene";
-import type { EngraveFillPass, EngraveImagePass, GreenhillJob, JobImage, JobPt, Pass, VectorPass } from "./types";
+import { isDefaultPhoto, photoOf, rasterGrid, type PhotoOptions, type RasterDirection } from "../image/photo";
+import type { EngraveFillPass, EngraveImagePass, GreenhillJob, JobImage, JobPt, Pass, RasterOptions, VectorPass } from "./types";
 
 export interface BakeRequest {
   object: ImageObject;
@@ -13,6 +14,13 @@ export interface BakeRequest {
   box: { x: number; y: number; width: number; height: number };
   /** Output resolution. */
   pxPerMm: number;
+  /**
+   * Exact output size in pixels (overrides pxPerMm). Set for dithered photos: it is the agent's
+   * raster grid, so its resize is a no-op and the dots aren't resampled away.
+   */
+  pixels?: { width: number; height: number };
+  /** Photo adjustments to bake in; absent when they are all at their defaults. */
+  photo?: PhotoOptions;
 }
 
 /** Renders the transformed bitmap into an axis-aligned PNG (white background) → data URL. */
@@ -66,7 +74,11 @@ function fillPolygons(objects: SceneObject[], color: string): JobPt[][][] {
 }
 
 /** Where an image lands on the bed and how finely to bake it. */
-export function imagePlan(obj: ImageObject, pxsize: number): Omit<BakeRequest, "object"> {
+export function imagePlan(
+  obj: ImageObject,
+  pxsize: number,
+  raster: { direction?: RasterDirection; photo?: Partial<PhotoOptions> } = {},
+): Omit<BakeRequest, "object"> {
   const b = boundsOfBox(obj.matrix, obj.width, obj.height);
   const box = {
     x: roundMm(b.minX),
@@ -80,7 +92,23 @@ export function imagePlan(obj: ImageObject, pxsize: number): Omit<BakeRequest, "
   let pxPerMm = Math.min(density, 2 / pxsize);
   const longest = Math.max(box.width, box.height) * pxPerMm;
   if (longest > MAX_BAKE_SIDE) pxPerMm *= MAX_BAKE_SIDE / longest;
-  return { box, pxPerMm };
+  if (isDefaultPhoto(raster.photo)) return { box, pxPerMm };
+  const photo = photoOf(raster.photo);
+  if (photo.mode !== "dither") return { box, pxPerMm, photo };
+  // Dither at the agent's own grid; beyond what a browser canvas can hold, fall back to scaling.
+  const grid = rasterGrid(box.width, box.height, pxsize, raster.direction);
+  return grid.width <= MAX_DITHER_SIDE && grid.height <= MAX_DITHER_SIDE ? { box, pxPerMm, photo, pixels: grid } : { box, pxPerMm, photo };
+}
+
+/** Largest canvas side every school browser handles. */
+const MAX_DITHER_SIDE = 16000;
+
+/** Raster options as written to the job: only when they differ from the format's defaults. */
+export function rasterFields(row: Pick<OperationRow, "direction" | "bidirectional">): RasterOptions {
+  return {
+    ...(row.direction === "vertical" ? { direction: "vertical" as const } : {}),
+    ...(row.bidirectional === false ? { bidirectional: false } : {}),
+  };
 }
 
 async function defaultBaker(req: BakeRequest): Promise<string> {
@@ -107,9 +135,9 @@ export async function buildJob(
       const ref = leaves(scene.objects).find((l) => l.obj.id === id && l.obj.kind === "image");
       if (!ref) continue;
       const obj = { ...(ref.obj as ImageObject), matrix: ref.world };
-      const plan = imagePlan(obj, row.pxsize);
+      const plan = imagePlan(obj, row.pxsize, { direction: row.direction, photo: row.photo });
       const image: JobImage = { data: await bake({ object: obj, ...plan }), ...plan.box };
-      const pass: EngraveImagePass = { type: "engrave-image", ...common, pxsize: row.pxsize, images: [image] };
+      const pass: EngraveImagePass = { type: "engrave-image", ...common, pxsize: row.pxsize, ...rasterFields(row), images: [image] };
       passes.push(pass);
       continue;
     }
@@ -118,7 +146,7 @@ export async function buildJob(
     if (row.operation === "engrave") {
       const polygons = fillPolygons(scene.objects, color);
       if (!polygons.length) continue;
-      const pass: EngraveFillPass = { type: "engrave-fill", ...common, pxsize: row.pxsize, polygons };
+      const pass: EngraveFillPass = { type: "engrave-fill", ...common, pxsize: row.pxsize, ...rasterFields(row), polygons };
       passes.push(pass);
     } else {
       const polylines = vectorPolylines(scene.objects, color);

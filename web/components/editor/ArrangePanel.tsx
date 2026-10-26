@@ -13,7 +13,7 @@ import {
 } from "@/lib/editor/transformOps";
 import { selectedObjects, useEditor } from "@/lib/editor/store";
 import { colorName } from "@/lib/import/color";
-import { DEFAULT_MACHINE } from "@/lib/machine";
+import { useBed } from "@/lib/editor/bedStore";
 import { colorsIn, OPERATION_LABEL } from "@/lib/operations";
 import { isOffBed, type OperationRow } from "@/lib/scene";
 import { canUngroup } from "@/lib/sceneTree";
@@ -21,7 +21,6 @@ import { Button } from "../ui/Button";
 import { Icon, type IconName } from "../ui/Icon";
 import { NumberField } from "../ui/NumberField";
 
-const BED = { width: DEFAULT_MACHINE.bedWidth, height: DEFAULT_MACHINE.bedHeight };
 
 const ALIGN: { mode: AlignMode; icon: IconName; label: string }[] = [
   { mode: "left", icon: "alignLeft", label: "Align to left edge of bed" },
@@ -34,6 +33,8 @@ const ALIGN: { mode: AlignMode; icon: IconName; label: string }[] = [
 
 /** Numeric position/size/rotation for the selection, plus align, flip, duplicate, delete. */
 export function ArrangePanel() {
+  const bed = useBed((s) => s.bed);
+  const BED = { width: bed.width, height: bed.height };
   const scene = useEditor((s) => s.scene);
   const selection = useEditor((s) => s.selection);
   const focus = useEditor((s) => s.focus);

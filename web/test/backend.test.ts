@@ -71,7 +71,7 @@ describe("materials ↔ database rows", () => {
     expect(errors).toMatch(/short id/);
     expect(errors).toMatch(/Cut: speed/);
     expect(errors).toMatch(/Cut: passes/);
-    expect(errors).toMatch(/Photo engrave: line gap/);
+    expect(errors).toMatch(/Photo raster: line gap/);
   });
 });
 
@@ -211,7 +211,7 @@ describe("sign-in helpers", () => {
 
 describe("queueing the same design again", () => {
   const job = (id: string, name: string, status: QueueJob["status"], ownerId = UID, queuedAt = "2026-10-24T10:00:00Z"): QueueJob => ({
-    id, name, ownerId, status, queuedAt, ownerName: null, ownerEmail: null, materialName: null, estSeconds: null, progress: 0, stopRequested: false, error: null, startedAt: null, finishedAt: null, thumbnailPath: null, queuePosition: queuedAt,
+    id, name, ownerId, status, queuedAt, ownerName: null, ownerEmail: null, materialName: null, estSeconds: null, progress: 0, stopRequested: false, error: null, startedAt: null, finishedAt: null, thumbnailPath: null, queuePosition: queuedAt, note: null,
   });
 
   it("finds the student's own waiting copy by name, ignoring case and other people", () => {

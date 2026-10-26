@@ -4,6 +4,9 @@ import { useState } from "react";
 import { formatDuration } from "@/lib/job";
 import { deleteJob, jobAction } from "@/lib/queue";
 import { availableAction, canDelete, STATUS_LABEL, type JobStatus, type QueueJob } from "@/lib/queueModel";
+import Link from "next/link";
+import type { Role } from "@/lib/auth";
+import { canEditJob } from "@/lib/jobEditModel";
 import { Button } from "../ui/Button";
 import { SwipeToDelete } from "./SwipeToDelete";
 import { ThumbPreview } from "./ThumbPreview";
@@ -21,7 +24,7 @@ const PILL: Record<JobStatus, string> = {
 interface Props {
   job: QueueJob;
   position?: number;
-  viewer: { id: string; isTeacher: boolean } | null;
+  viewer: { id: string; isTeacher: boolean; role?: Role } | null;
   thumbUrl: string | null;
   /** Archive tiles show when the job finished instead of when it was queued. */
   archived?: boolean;
@@ -36,6 +39,8 @@ export function JobRow({ job, position, viewer, thumbUrl, archived, onChanged }:
   const mineToo = viewer?.id === job.ownerId;
   const owner = mineToo ? "You" : job.ownerName || job.ownerEmail || "Another student";
   const showProgress = job.status === "running" || job.status === "paused";
+  // The laser PC, teachers (and the owner) can open a waiting job in the editor.
+  const editable = !archived && viewer?.role ? canEditJob(job, { id: viewer.id, role: viewer.role }) : false;
 
   const act = async () => {
     if (!viewer || !action) return;
@@ -76,7 +81,10 @@ export function JobRow({ job, position, viewer, thumbUrl, archived, onChanged }:
         {position !== undefined && <span className="grid h-7 w-7 place-items-center rounded-full bg-stone-100 text-xs font-bold text-stone-600">{position}</span>}
         <ThumbPreview url={thumbUrl} name={job.name} />
         <div className="min-w-0 flex-1">
-          <p className="truncate font-medium">{job.name}</p>
+          <p className="truncate font-medium">
+            {job.name}
+            {job.note && <span className="ml-2 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-900 ring-1 ring-amber-200">{job.note}</span>}
+          </p>
           <p className="truncate text-xs text-stone-500">
             {owner}
             {job.materialName && ` · ${job.materialName}`}
@@ -87,6 +95,15 @@ export function JobRow({ job, position, viewer, thumbUrl, archived, onChanged }:
         <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${PILL[job.status]}`}>
           {job.stopRequested && showProgress ? "Stopping…" : STATUS_LABEL[job.status]}
         </span>
+        {editable && (
+          <Link
+            href={`/edit?job=${job.id}`}
+            className="rounded-lg border border-stone-300 bg-white px-2.5 py-1 text-xs font-medium text-stone-800 shadow-sm hover:bg-stone-50"
+            title="Open this job in the editor and change it before it's cut"
+          >
+            Edit
+          </Link>
+        )}
         {action && (
           <Button size="sm" variant="danger" disabled={busy} onClick={() => void act()}>
             {busy ? "…" : action === "cancel" ? "Cancel" : "Stop"}

@@ -6,7 +6,8 @@ import { selectedObjects, useEditor } from "@/lib/editor/store";
 import { nudge } from "@/lib/editor/transformOps";
 import { estimateJob } from "@/lib/job";
 import { loadImage } from "@/lib/job/bakeImage";
-import { DEFAULT_MACHINE } from "@/lib/machine";
+import { currentProfile, useBed } from "@/lib/editor/bedStore";
+import { getBedSize } from "@/lib/queue";
 import { getMaterials } from "@/lib/materials";
 import { loadDraft, saveDraft } from "@/lib/storage";
 import { prepareJob, saveCurrentDesign } from "./actions";
@@ -82,7 +83,7 @@ export function usePreviewBuilder() {
         const { job, errors } = await prepareJob();
         if (mine !== version) return; // a newer build started
         if (!job) return usePreview.getState().set(null);
-        const est = estimateJob(job, DEFAULT_MACHINE);
+        const est = estimateJob(job, currentProfile());
         const images = new Map<string, HTMLImageElement>();
         for (const p of job.passes)
           if (p.type === "engrave-image") for (const img of p.images) images.set(img.data, await loadImage(img.data).catch(() => new Image()));
@@ -100,15 +101,24 @@ export function usePreviewBuilder() {
   }, []);
 }
 
-/** Load material presets, restore the autosaved draft, and keep autosaving it. */
-export function useDraftAndMaterials() {
+/**
+ * Load material presets and the measured bed size. In normal mode also restore the autosaved
+ * draft and keep autosaving it; when editing someone's queued job ("job" mode) the local draft is
+ * neither loaded nor overwritten.
+ */
+export function useDraftAndMaterials(mode: "design" | "job" = "design") {
   useEffect(() => {
     let alive = true;
+    // Bed size measured at the kiosk; the built-in size stays if it can't be read.
+    void getBedSize().then((bed) => alive && useBed.getState().setBed(bed), () => undefined);
     void getMaterials().then(({ materials, fallback }) => {
       if (!alive) return;
       useEditor.getState().setMaterials(materials);
       if (fallback) useEditor.getState().toast("info", "Couldn't load the latest material settings, so built-in ones are being used.");
     });
+    if (mode === "job") return () => {
+      alive = false;
+    };
     const draft = loadDraft();
     if (draft) useEditor.getState().loadScene(draft);
 
@@ -123,5 +133,5 @@ export function useDraftAndMaterials() {
       unsub();
       clearTimeout(timer);
     };
-  }, []);
+  }, [mode]);
 }

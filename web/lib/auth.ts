@@ -59,6 +59,9 @@ export function profileFromRow(row: { id: string; email: string; full_name: stri
 /** Name to show in the header / queue. */
 export const displayName = (p: Pick<Profile, "email" | "fullName">) => p.fullName?.trim() || p.email;
 
+/** Name in the header: the laser PC's machine account shows as "Laser PC". */
+export const headerName = (p: Pick<Profile, "email" | "fullName" | "role">) => (p.role === "machine" ? "Laser PC" : displayName(p));
+
 export async function sendCode(email: string): Promise<void> {
   if (!isSchoolEmail(email)) throw new Error("Please sign in with your @greenhill.org email address.");
   const { error } = await getSupabase().auth.signInWithOtp({

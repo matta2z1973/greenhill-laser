@@ -156,6 +156,9 @@ export function drawPreview(ctx: CanvasRenderingContext2D, job: GreenhillJob, vp
         for (const ring of poly) ring.forEach(([x, y], k) => (k ? path.lineTo(X(x), Y(y)) : path.moveTo(X(x), Y(y))));
         ctx.fill(path, "evenodd");
         ctx.stroke(path);
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        for (const ring of poly) for (const [x, y] of ring) [x0, y0, x1, y1] = [Math.min(x0, X(x)), Math.min(y0, Y(y)), Math.max(x1, X(x)), Math.max(y1, Y(y))];
+        drawScanlines(ctx, path, { x0, y0, x1, y1 }, pass.pxsize * z, pass.direction === "vertical", pass.bidirectional === false, color);
       }
       const first = pass.polygons[0]?.[0]?.[0];
       if (first) badges.push({ x: X(first[0]), y: Y(first[1]), n: i + 1, color });
@@ -168,6 +171,9 @@ export function drawPreview(ctx: CanvasRenderingContext2D, job: GreenhillJob, vp
         ctx.strokeStyle = color;
         ctx.lineWidth = 1.5;
         ctx.strokeRect(X(img.x), Y(img.y), img.width * z, img.height * z);
+        const rect = new Path2D();
+        rect.rect(X(img.x), Y(img.y), img.width * z, img.height * z);
+        drawScanlines(ctx, rect, { x0: X(img.x), y0: Y(img.y), x1: X(img.x + img.width), y1: Y(img.y + img.height) }, pass.pxsize * z, pass.direction === "vertical", pass.bidirectional === false, color);
         badges.push({ x: X(img.x), y: Y(img.y), n: i + 1, color });
       }
     }
@@ -184,4 +190,55 @@ export function drawPreview(ctx: CanvasRenderingContext2D, job: GreenhillJob, vp
     ctx.fillStyle = "#fff";
     ctx.fillText(String(b.n), b.x, b.y + 0.5);
   }
+}
+
+/**
+ * A sample of a raster pass's scan lines inside `clip`, in its direction. Real lines are far too
+ * close to see, so every k-th one is drawn; small arrowheads show one-way (all the same) or
+ * two-way (alternating) travel.
+ */
+function drawScanlines(
+  ctx: CanvasRenderingContext2D,
+  clip: Path2D,
+  box: { x0: number; y0: number; x1: number; y1: number },
+  linePx: number,
+  vertical: boolean,
+  oneWay: boolean,
+  color: string,
+) {
+  const across0 = vertical ? box.x0 : box.y0;
+  const across1 = vertical ? box.x1 : box.y1;
+  if (!(across1 > across0) || !(linePx > 0)) return;
+  const step = linePx * Math.max(1, Math.ceil(7 / linePx)); // ≥ 7 screen px apart
+  ctx.save();
+  ctx.clip(clip, "evenodd");
+  ctx.strokeStyle = color + "aa";
+  ctx.fillStyle = color;
+  ctx.lineWidth = 0.75;
+  let k = 0;
+  for (let a = across0 + step / 2; a < across1; a += step, k++) {
+    const [sx, sy, ex, ey] = vertical ? [a, box.y0, a, box.y1] : [box.x0, a, box.x1, a];
+    ctx.beginPath();
+    ctx.moveTo(sx, sy);
+    ctx.lineTo(ex, ey);
+    ctx.stroke();
+    if (k % 3 === 0) {
+      // arrow at the middle of the line, pointing the way the head moves
+      const forward = oneWay || k % 2 === 0;
+      const [mx, my] = [(sx + ex) / 2, (sy + ey) / 2];
+      const d = forward ? 1 : -1;
+      ctx.beginPath();
+      if (vertical) {
+        ctx.moveTo(mx, my + 4 * d);
+        ctx.lineTo(mx - 3, my - 2 * d);
+        ctx.lineTo(mx + 3, my - 2 * d);
+      } else {
+        ctx.moveTo(mx + 4 * d, my);
+        ctx.lineTo(mx - 2 * d, my - 3);
+        ctx.lineTo(mx - 2 * d, my + 3);
+      }
+      ctx.fill();
+    }
+  }
+  ctx.restore();
 }

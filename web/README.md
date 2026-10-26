@@ -41,6 +41,37 @@ and sends signed-out visitors to `/login?next=…`.
 | `/` | signed in | Design editor. Save/My designs, Queue job, Download job |
 | `/queue` | signed in | Live laser status (offline if no heartbeat for 30 s, door/chiller, loaded job), the queue oldest-first with progress, my recent jobs with failure reasons. Cancel (queued/loaded) / Stop (running/paused) on own jobs; teachers on any job |
 | `/admin` | teachers | Material presets (edit all fields, add, hide, reorder) and users' roles. Link hidden for others; RLS enforces it |
+| `/edit?job=<uuid>[&from=kiosk]` | job owner, laser PC, teachers | Open a **waiting** job in the full editor and change it (steps, order, design). **Update job** uploads the new job file (+ thumbnail) to the signed-in user's folders and swaps it in, keeping the original's place in line: the owner via `replace_queued_job`, the laser PC (`machine`) or a teacher via `staff_replace_job` (keeps the original owner, design and material; note "Edited at the laser"). The student's saved design is never changed. With `from=kiosk` it returns to the kiosk (`KIOSK_BASE` in `lib/jobEditModel.ts`, `http://127.0.0.1:8765/?load=<new id>`), otherwise to `/queue`. Jobs with a saved design open that design; others are rebuilt from the job file (`lib/job/rebuild.ts`) |
+
+### The laser PC account
+
+The laser PC stays signed in as the `machine` account (`innovation@greenhill.org`) so anyone at the
+laser can open and change a waiting job. It signs in with an email code like everyone else, shows
+as **Laser PC** in the header, can use the editor, `/queue` (with **Edit** on waiting jobs) and
+`/edit`, but not `/admin`. On `/queue`, teachers and the laser PC get **Edit** on any waiting job
+(owners on their own); queue rows also show the job's note.
+
+### Raster steps (shown as "Raster"; internally the `engrave` operation)
+
+Students see **Raster** for filling shapes and photos ("Fills the shape or photo by scanning back
+and forth"). The internal id stays `engrave` (saved scenes, material settings and the job types
+`engrave-fill`/`engrave-image` use it). Each raster step has, saved with the design:
+
+- **Lines**: Horizontal (default) or Vertical → job `direction`; **Travel**: Two-way (default,
+  faster) or One-way (cleanest edges) → job `bidirectional`. Both are omitted from the job at
+  their defaults (docs/job-format.md § Raster options). Preview draws sample scan lines in that
+  direction (arrows show one-way vs alternating), and the time estimate counts one-way returns.
+- **Photo** (image steps): Grayscale or Dithered (Floyd–Steinberg), brightness, contrast, invert.
+  These are baked into the PNG (`lib/image/photo.ts`, `lib/job/bakeImage.ts`); dithered images are
+  baked at exactly the agent's raster grid — `pxsize/2` along a line, `pxsize` between lines,
+  swapped for vertical — so the agent's resize is a no-op and the dots survive. The step tile shows
+  a live preview made by the same bake (click to enlarge).
+
+### Bed size
+
+When the kiosk has measured the bed ("Initialize bed" → `machines.bed_width_mm/bed_height_mm`),
+the editor uses that size for the bed drawing, placing imports and job validation, and the status
+bar shows "Bed measured <date>". Otherwise it uses the built-in 1220 × 610 mm (`lib/machine.ts`).
 
 ## Data
 
@@ -62,6 +93,7 @@ and sends signed-out visitors to `/login?next=…`.
 | `lib/supabase/` | Browser client, env, and the proxy's session refresh. |
 | `lib/auth.ts`, `lib/materials.ts`, `lib/storage.ts`, `lib/queue.ts`, `lib/admin.ts` | The **only** modules that talk to Supabase. UI components call these. |
 | `lib/sceneTree.ts` | Groups: group/ungroup, editing inside a group, re-fitting group boxes. Pure; keeps every leaf's bed position exact. |
+| `lib/jobEditModel.ts`, `lib/jobEdit.ts`, `lib/job/rebuild.ts` | Editing a waiting job: pure rules (who may, which RPC, kiosk URLs), the Supabase calls, and job → scene rebuild. |
 | `lib/queueModel.ts` | Pure job/machine logic (row mapping, which buttons show, heartbeat → offline). |
 | `lib/editor/` | Zustand stores (scene + undo history, viewport, preview), selection transforms, thumbnails. |
 | `components/` | `editor/` (Fabric canvas in `canvas/`), `queue/`, `admin/`, `auth/`, `app/` (header, nav). |

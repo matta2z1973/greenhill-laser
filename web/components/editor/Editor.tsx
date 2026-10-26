@@ -12,6 +12,7 @@ import { CanvasStage } from "./canvas/CanvasStage";
 import { DuplicateJobDialog } from "./DuplicateJobDialog";
 import { EmptyState } from "./EmptyState";
 import { GroupBanner } from "./GroupBanner";
+import { JobEditBanner } from "./JobEditBanner";
 import { ErrorsDialog } from "./ErrorsDialog";
 import { useDraftAndMaterials, usePreviewBuilder, useShortcuts } from "./hooks";
 import { MaterialPicker } from "./MaterialPicker";
@@ -25,10 +26,11 @@ import { TopBar } from "./TopBar";
 
 const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer.types).includes("Files");
 
-export default function Editor() {
+/** "design": normal editing. "job": editing someone's waiting job (/edit) — no local draft, Update job instead of Queue job. */
+export default function Editor({ mode = "design" }: { mode?: "design" | "job" }) {
   useShortcuts();
   usePreviewBuilder();
-  useDraftAndMaterials();
+  useDraftAndMaterials(mode);
 
   const empty = useEditor((s) => s.scene.objects.length === 0);
   const preview = useEditor((s) => s.preview);
@@ -67,7 +69,8 @@ export default function Editor() {
         void importFiles(Array.from(e.dataTransfer.files), at);
       }}
     >
-      <TopBar onErrors={setErrors} onOpen={() => setOpenDialog(true)} onDuplicate={askDuplicate} />
+      <TopBar mode={mode} onErrors={setErrors} onOpen={() => setOpenDialog(true)} onDuplicate={askDuplicate} />
+      {mode === "job" && <JobEditBanner />}
 
       <div className="flex min-h-0 flex-1">
         <SidePanel side="left" title="Steps" widthClass="w-80" className="flex flex-col">
