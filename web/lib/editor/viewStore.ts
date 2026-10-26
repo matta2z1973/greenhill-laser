@@ -17,9 +17,12 @@ interface ViewState {
     /** Browser client coords → bed mm, or null when outside the canvas. */
     clientToBed(clientX: number, clientY: number): Pt | null;
   } | null;
+  /** Hand tool: a left-drag anywhere pans instead of selecting or moving designs. */
+  panMode: boolean;
   setView(vpt: Mat, size: { width: number; height: number }): void;
   setCursor(p: Pt | null): void;
   setControls(c: ViewState["controls"]): void;
+  setPanMode(on: boolean): void;
 }
 
 export const useView = create<ViewState>()((set) => ({
@@ -27,9 +30,11 @@ export const useView = create<ViewState>()((set) => ({
   size: { width: 0, height: 0 },
   cursor: null,
   controls: null,
+  panMode: false,
   setView: (vpt, size) => set({ vpt, size }),
   setCursor: (cursor) => set({ cursor }),
   setControls: (controls) => set({ controls }),
+  setPanMode: (panMode) => set({ panMode }),
 }));
 
 /** Screen (canvas-relative px) → bed mm. */

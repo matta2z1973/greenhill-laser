@@ -176,11 +176,14 @@ export function useFabricStage(hostRef: RefObject<HTMLDivElement | null>, elRef:
     });
     canvas.on("mouse:out", () => useView.getState().setCursor(null));
 
-    // ---- panning: Space+drag or middle-button drag ---------------------------------------
+    // ---- panning: Ctrl/⌘+drag, Space+drag, middle-button drag, or the hand tool ----------
+    // (The wheel stays zoom: laptop pinch-to-zoom arrives as Ctrl+wheel, so Ctrl goes on drag.)
     let spaceHeld = false;
     let panFrom: { x: number; y: number } | null = null;
+    const panIdle = () => spaceHeld || useView.getState().panMode;
     const onPointerDown = (e: PointerEvent) => {
-      if (e.button !== 1 && !(spaceHeld && e.button === 0)) return;
+      const leftPan = e.button === 0 && (panIdle() || e.ctrlKey || e.metaKey);
+      if (e.button !== 1 && !leftPan) return;
       // Capture phase on the host: stop Fabric from starting a selection/move.
       e.preventDefault();
       e.stopPropagation();
@@ -193,19 +196,39 @@ export function useFabricStage(hostRef: RefObject<HTMLDivElement | null>, elRef:
       panFrom = { x: e.clientX, y: e.clientY };
       publishView();
     };
+    const idleCursor = () => (panIdle() ? "grab" : "");
     const onPointerUp = () => {
       if (!panFrom) return;
       panFrom = null;
-      host.style.cursor = spaceHeld ? "grab" : "";
+      host.style.cursor = idleCursor();
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.code !== "Space" || isTyping(e.target)) return;
-      e.preventDefault();
-      spaceHeld = e.type === "keydown";
-      canvas.selection = !spaceHeld;
-      host.style.cursor = spaceHeld ? "grab" : "";
+      if (e.code === "Space" && !isTyping(e.target)) {
+        e.preventDefault();
+        spaceHeld = e.type === "keydown";
+      } else if (e.key === "Control" || e.key === "Meta") {
+        // hint that a drag will pan; selection itself is blocked in onPointerDown
+        if (!panFrom) host.style.cursor = e.type === "keydown" ? "grab" : idleCursor();
+        return;
+      } else {
+        return;
+      }
+      canvas.selection = !panIdle();
+      if (!panFrom) host.style.cursor = idleCursor();
     };
+    // Ctrl+click is a right-click on macOS: don't let the menu interrupt a pan.
+    const onContextMenu = (e: MouseEvent) => {
+      if (e.ctrlKey) e.preventDefault();
+    };
+    const unsubPan = useView.subscribe((s, prev) => {
+      if (s.panMode === prev.panMode) return;
+      canvas.selection = !panIdle();
+      if (s.panMode) canvas.discardActiveObject();
+      canvas.requestRenderAll();
+      if (!panFrom) host.style.cursor = idleCursor();
+    });
     host.addEventListener("pointerdown", onPointerDown, true);
+    host.addEventListener("contextmenu", onContextMenu);
     window.addEventListener("pointermove", onPointerMove);
     window.addEventListener("pointerup", onPointerUp);
     window.addEventListener("keydown", onKey);
@@ -238,7 +261,9 @@ export function useFabricStage(hostRef: RefObject<HTMLDivElement | null>, elRef:
       unsubPreview();
       unsubBed();
       ro.disconnect();
+      unsubPan();
       host.removeEventListener("pointerdown", onPointerDown, true);
+      host.removeEventListener("contextmenu", onContextMenu);
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", onPointerUp);
       window.removeEventListener("keydown", onKey);
