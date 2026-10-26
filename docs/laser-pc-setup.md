@@ -1,0 +1,79 @@
+# Setting up the laser PC
+
+One-time setup of the machine agent on the Windows PC connected to the Lasersaur by USB.
+Takes about 20 minutes. The old driveboardapp stays installed as a fallback.
+
+## Before you start
+
+- The setup zip (`greenhill-laser-agent.zip`). It contains the agent and its settings file,
+  including the machine account's password, so delete the zip from wherever you copied it
+  once setup is done.
+- Internet access from the laser PC to `*.supabase.co` (normal HTTPS). If the school
+  firewall blocks it, the kiosk will show the web queue as unreachable.
+
+## 1. Install Python 3
+
+1. Download Python 3.12 or newer from <https://www.python.org/downloads/windows/>.
+2. Run the installer. Keep **"Use admin privileges when installing py.exe"** and the
+   **py launcher** ticked. "Add python.exe to PATH" is optional.
+3. Leave Python 2.7 installed; the old app still uses it.
+
+## 2. Copy in the agent
+
+1. Unzip `greenhill-laser-agent.zip` to **`C:\GreenhillLaser`** (so you have
+   `C:\GreenhillLaser\agent\README.md`).
+2. Double-click **`C:\GreenhillLaser\agent\scripts\windows\install.bat`**. It installs the
+   agent and puts a **Greenhill Laser** shortcut on the Desktop and in the Startup folder.
+3. At the end it lists serial ports. The Lasersaur is usually an Arduino or FTDI "USB Serial"
+   port. The settings file assumes **COM3** (what the old app uses). If the Lasersaur shows
+   a different port, open `C:\GreenhillLaser\agent\profile.local.json` in Notepad and change
+   `"serial_port"`.
+
+## 3. Stop the old app from grabbing the USB port
+
+Only one program can talk to the Lasersaur at a time.
+
+- Close the old app (`LasersaurApp.bat` window) if it's running.
+- If it starts automatically at login, remove it from the Startup folder
+  (Win+R → `shell:startup`). Keep its Desktop shortcut as a fallback.
+
+## 4. First start
+
+1. Turn on the Lasersaur and chiller; close the lid.
+2. Double-click **Greenhill Laser** on the Desktop. A minimized "Greenhill Laser agent"
+   window starts, then the kiosk page opens full screen.
+   - If the school's browser policy blocks kiosk mode, the page opens in a normal Edge
+     window instead: press F11 for full screen. Alt+F4 closes the kiosk.
+3. The kiosk should show the machine as **connected** and **ready**. If not, check the port
+   (step 2.3), the USB cable, and `C:\GreenhillLaser\agent\logs\agent.log`.
+4. Press **Home**. The head should move to the home corner, as with the old app.
+
+## 5. First test cut
+
+1. On <https://greenhill-laser.vercel.app>, draw or import a small square (about 20 mm),
+   choose **Corrugated cardboard**, set it to **Cut**, and **Queue job**.
+2. Within a few seconds the kiosk loads it. Put cardboard on the bed near the top-left,
+   close the lid, and press **Start**.
+3. Check the cut lands where the editor showed it and the power looks right. Try **Stop**
+   from the website on a second job to see it halt.
+4. Then test-engrave an image with sharp vertical edges to check the two-direction raster
+   lines up (see `raster_bidir_offset_mm` in `agent/README.md` if rows look doubled).
+
+## 6. Make it hands-off
+
+- **Power settings:** set the PC to never sleep while plugged in (Settings → System →
+  Power), or the queue stops being picked up.
+- **USB Start button (optional):** program it to send the **F13** key (or Space). It only
+  works while the kiosk page is the active window.
+- The agent starts at login and restarts itself if it ever exits. Log:
+  `C:\GreenhillLaser\agent\logs\agent.log`.
+
+## Updating later
+
+Unzip a newer `greenhill-laser-agent.zip` over `C:\GreenhillLaser` (keep your
+`profile.local.json`), then run `install.bat` again and restart the PC or the shortcut.
+
+## Fallback
+
+If anything goes wrong mid-class, close the kiosk and the "Greenhill Laser agent" window,
+and start the old app with its Desktop shortcut. Nothing about the Lasersaur itself changed.

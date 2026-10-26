@@ -1,1 +1,2 @@
 tests/golden/expected/*.bin binary
+*.bat text eol=crlf
