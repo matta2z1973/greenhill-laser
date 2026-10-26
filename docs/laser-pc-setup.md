@@ -47,15 +47,18 @@ Only one program can talk to the Lasersaur at a time.
 3. The kiosk should show the machine as **connected** and **ready**. If not, check the port
    (step 2.3), the USB cable, and `C:\GreenhillLaser\agent\logs\agent.log`.
 4. Press **Home**. The head should move to the home corner, as with the old app.
+5. On the **Move head** tab, jog a little with the arrow pad to confirm motion, then Home again.
 
 ## 5. First test cut
 
 1. On <https://greenhill-laser.vercel.app>, draw or import a small square (about 20 mm),
    choose **Corrugated cardboard**, set it to **Cut**, and **Queue job**.
-2. Within a few seconds the kiosk loads it. Put cardboard on the bed near the top-left,
-   close the lid, and press **Start**.
-3. Check the cut lands where the editor showed it and the power looks right. Try **Stop**
-   from the website on a second job to see it halt.
+2. Within a few seconds it appears as a tile on the kiosk's **Jobs** tab. Drag it into the
+   green box to load it.
+3. Put cardboard on the bed near the top-left, close the lid, and press **Start**.
+4. Check the cut lands where the editor showed it and the power looks right. Then queue a
+   second job, start it, and press **Stop** on the website: the laser should halt and the job
+   go back in the queue.
 4. Then test-engrave an image with sharp vertical edges to check the two-direction raster
    lines up (see `raster_bidir_offset_mm` in `agent/README.md` if rows look doubled).
 
@@ -70,8 +73,10 @@ Only one program can talk to the Lasersaur at a time.
 
 ## Updating later
 
-Unzip a newer `greenhill-laser-agent.zip` over `C:\GreenhillLaser` (keep your
-`profile.local.json`), then run `install.bat` again and restart the PC or the shortcut.
+Either unzip a newer `greenhill-laser-agent.zip` over `C:\GreenhillLaser` (keep your
+`profile.local.json`), or, if the PC has git and access to the private GitHub repo, clone it
+once to `C:\GreenhillLaser` and `git pull` to update. Then run `install.bat` again and restart
+the PC (or close the agent window and double-click the shortcut).
 
 ## Fallback
 
