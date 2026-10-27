@@ -23,6 +23,22 @@
   .pill.busy { background: #173a5c; color: #9cd1ff; }
   .pill.warn { background: #4d3d00; color: #ffe08a; }
   .pill.bad { background: #5a1414; color: #ffb3b3; }
+  button.pill { border-radius: 999px; cursor: pointer; }
+  button.pill:focus-visible { outline: 3px solid #9cd1ff; outline-offset: 2px; }
+  .pill .caret { font-size: 14px; margin-left: 8px; opacity: .8; }
+  /* status panel: every sensor at a glance, opened from the pill */
+  .statuspanel { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; }
+  .sensor { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 2px 10px;
+            padding: 8px 12px; border-radius: 10px; background: var(--tile); }
+  .sensor .lamp { width: 14px; height: 14px; border-radius: 999px; background: #3a434d; grid-row: span 2; }
+  .sensor .name { font-size: 14px; color: var(--muted); }
+  .sensor .val { font-size: 17px; font-weight: 700; }
+  .sensor.ok .lamp { background: #26c06a; }
+  .sensor.warn .lamp { background: #ffcc33; box-shadow: 0 0 8px #ffcc33; }
+  .sensor.warn .val { color: #ffe08a; }
+  .sensor.bad .lamp { background: #ff5252; box-shadow: 0 0 8px #ff5252; }
+  .sensor.bad .val { color: #ffb3b3; }
+  .sensor.wide { grid-column: 1 / -1; }
   .muted { color: var(--muted); }
   button { font: inherit; border: 0; border-radius: 14px; color: #fff; cursor: pointer; }
   button:disabled { opacity: .35; cursor: not-allowed; }
@@ -140,7 +156,8 @@
 <main>
   <section class="panel status">
     <h1>Lasersaur</h1>
-    <span id="machine" class="pill">Connecting...</span>
+    <button type="button" id="machine" class="pill" aria-expanded="false" aria-controls="statuspanel"
+            title="Show every switch and sensor">Connecting...</button>
     <span id="details" class="muted"></span>
     <nav class="tabs" role="tablist">
       <button role="tab" id="tab-jobs" aria-selected="true" aria-controls="jobs">Jobs</button>
@@ -149,6 +166,7 @@
     <button class="small" id="home" title="Run the homing cycle (also clears errors)">Home</button>
     <button class="small" id="closekiosk" title="Close this screen (the laser keeps taking jobs)">✕ Close</button>
   </section>
+  <section class="panel statuspanel" id="statuspanel" hidden aria-label="Machine status"></section>
   <section class="panel errpanel" id="initerror" hidden role="alert">
     <div class="row"><strong id="initerror-text"></strong><button class="small" id="initerror-ok">OK</button></div>
   </section>
@@ -302,18 +320,82 @@ function esc(s) {
 const thumbUrl = (id) => "/api/thumb/" + encodeURIComponent(id);
 const time = (iso) => iso ? new Date(iso).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "";
 
+// Short names for firmware stop codes (limit switches use the agent's own labels).
+const STOP_SHORT = {
+  buffer: "Firmware: buffer overflow", marker: "Firmware: bad data", data: "Firmware: bad data",
+  command: "Firmware: bad command", parameter: "Firmware: bad setting", transmission: "USB data error",
+  z1: "Limit hit: Z1", z2: "Limit hit: Z2",
+};
+const ACTIVITY = { home: "Homing", calibrate: "Initializing bed", trace: "Tracing boundary",
+                   firmware: "Updating firmware", recover: "Recovering from limit" };
+
+function limitLabels(s, keys) {
+  const byKey = Object.fromEntries((s.limit_switches || []).map(w => [w.key, w.label]));
+  return keys.filter(k => byKey[k]).map(k => byKey[k]);
+}
+
+// Name the actual problem instead of a generic "Error".
 function machinePill(s) {
   const m = s.machine;
   if (!m.connected) return ["Not connected", "bad"];
-  if (m.stops.length && !(m.stops.length === 1 && m.stops[0] === "requested")) return ["Error", "bad"];
+  const errs = m.stops.filter(k => k !== "requested");
+  if (errs.length) {
+    const limits = limitLabels(s, errs);
+    const parts = limits.length ? ["Limit hit: " + limits.join(" + ")] : [];
+    for (const k of errs) if (STOP_SHORT[k] && !parts.includes(STOP_SHORT[k])) parts.push(STOP_SHORT[k]);
+    return [parts.join(" · ") || "Firmware stop", "bad"];
+  }
   if (s.run_state === "paused") return ["Paused", "warn"];
   if (s.run_state === "running") return ["Running", "busy"];
-  if (m.door_open) return ["Door open", "warn"];
+  if (m.door_open && m.chiller_off) return ["Lid open + chiller off", "warn"];
+  if (m.door_open) return ["Lid open", "warn"];
   if (m.chiller_off) return ["Chiller off", "warn"];
   if (m.stops.length) return ["Stopped", "warn"];
-  if (!m.ready) return ["Busy", "busy"];
+  if (!m.ready) return [ACTIVITY[s.activity] || "Busy", "busy"];
   return ["Ready", "ok"];
 }
+
+function sensor(name, val, cls, wide) {
+  return `<div class="sensor ${cls}${wide ? " wide" : ""}"><span class="lamp"></span>` +
+         `<span class="name">${esc(name)}</span><span class="val">${esc(val)}</span></div>`;
+}
+
+function renderStatusPanel(s) {
+  const el = document.getElementById("statuspanel");
+  if (el.hidden) return;
+  const m = s.machine;
+  if (!m.connected) {
+    el.innerHTML = sensor("Driveboard", "Not connected: check USB and laser power", "bad", true);
+    return;
+  }
+  const errs = m.stops.filter(k => k !== "requested");
+  const doing = s.run_state !== "idle" ? (s.run_state === "paused" ? "Paused" : "Cutting")
+              : (ACTIVITY[s.activity] || (m.ready ? "Idle" : "Busy"));
+  const cells = [
+    sensor("Driveboard", "Connected" + (m.firmware ? " · firmware " + m.firmware : ""), "ok"),
+    sensor("Doing", doing, s.run_state === "paused" ? "warn" : "ok"),
+    sensor("Homed", s.homed ? "Yes" : "No: press Home", s.homed ? "ok" : "warn"),
+    sensor("Lid", m.door_open ? "Open" : "Closed", m.door_open ? "warn" : "ok"),
+    sensor("Chiller", m.chiller_off ? "Off" : "On", m.chiller_off ? "bad" : "ok"),
+    ...(s.limit_switches || []).map(w =>
+      sensor("Limit " + w.label, w.pressed ? "PRESSED" : "Clear", w.pressed ? (errs.includes(w.key) ? "bad" : "warn") : "ok")),
+  ];
+  const other = errs.filter(k => STOP_SHORT[k]).map(k => STOP_SHORT[k]);
+  cells.push(sensor("Firmware errors", other.length ? [...new Set(other)].join(", ") : "None",
+                    other.length ? "bad" : "ok", true));
+  el.innerHTML = cells.join("");
+}
+
+function toggleStatusPanel(open) {
+  const el = document.getElementById("statuspanel");
+  el.hidden = !open;
+  document.getElementById("machine").setAttribute("aria-expanded", String(open));
+  try { localStorage.setItem("lasersaur:statuspanel", open ? "1" : "0"); } catch (e) { /* not remembered */ }
+  if (open && state) renderStatusPanel(state);
+}
+document.getElementById("machine").onclick = () =>
+  toggleStatusPanel(document.getElementById("statuspanel").hidden);
+try { if (localStorage.getItem("lasersaur:statuspanel") === "1") toggleStatusPanel(true); } catch (e) { /* ignore */ }
 
 // ---- tabs ------------------------------------------------------------------------
 function showTab(name) {
@@ -331,7 +413,10 @@ function render(s) {
   state = s;
   const [label, cls] = machinePill(s);
   const pill = document.getElementById("machine");
-  pill.textContent = label; pill.className = "pill " + cls;
+  pill.innerHTML = esc(label) + '<span class="caret" aria-hidden="true">' +
+    (document.getElementById("statuspanel").hidden ? "▾" : "▴") + "</span>";
+  pill.className = "pill " + cls;
+  renderStatusPanel(s);
   const m = s.machine;
   document.getElementById("details").textContent = m.connected
     ? `x ${m.pos[0].toFixed(1)}  y ${m.pos[1].toFixed(1)}` + (m.firmware ? `  ·  firmware ${m.firmware}` : "")
@@ -807,6 +892,8 @@ async function poll() {
   } catch (e) {
     const pill = document.getElementById("machine");
     pill.textContent = "Agent offline"; pill.className = "pill bad";
+    const panel = document.getElementById("statuspanel");
+    if (!panel.hidden) panel.innerHTML = sensor("Agent", "Offline: it restarts by itself within a few seconds", "bad", true);
   }
 }
 
