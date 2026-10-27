@@ -1,18 +1,65 @@
 """SVG pictures of a greenhill-job for the kiosk: queue thumbnails and the bed overlay.
 
 Drawn straight from the job file, so it works for every job source and for jobs queued
-before the web app saved thumbnails. Colours follow the editor: cut red, score blue,
-engrave black.
+before the web app saved thumbnails. Each pass is drawn in its design colour, which the editor
+writes into the pass label ("Cut – Black", "Raster – Cyan (#00AEEF)"); passes without one
+fall back to cut red, score blue, engrave black.
 """
 
 from __future__ import annotations
 
+import re
 from html import escape
 from typing import Any, Iterable
 
 COLORS = {"cut": "#e53935", "score": "#1e88e5", "engrave-fill": "#222"}
 # brighter set for the kiosk's dark bed map
 BED_COLORS = {"cut": "#ff6b6b", "score": "#64b5f6", "engrave-fill": "#e8ecf1"}
+
+
+# the editor's colour names (web/lib/import/color.ts BASIC): "Cut – Red" is exactly #FF0000
+NAMED_COLORS = {
+    "black": "#000000", "white": "#FFFFFF", "gray": "#808080", "red": "#FF0000",
+    "orange": "#FFA500", "yellow": "#FFFF00", "green": "#00A000", "cyan": "#00FFFF",
+    "blue": "#0000FF", "purple": "#800080", "magenta": "#FF00FF", "pink": "#FFC0CB",
+    "brown": "#8B4513",
+}
+_HEX = re.compile(r"#[0-9a-fA-F]{6}")
+
+
+def label_color(label: str | None) -> str | None:
+    """The design colour a pass label names: "Cut – Red", "Cut – Purple (#1C008C)",
+    "Score – #12AB34". None for labels without one (e.g. an image's file name)."""
+    tail = " – ".join((label or "").split(" – ")[1:]).strip()
+    if not tail:
+        return None
+    m = re.search(r"\((#[0-9a-fA-F]{6})\)\s*$", tail)
+    if m:
+        return m.group(1).upper()
+    if _HEX.fullmatch(tail):
+        return tail.upper()
+    return NAMED_COLORS.get(tail.lower())
+
+
+def _brightness(hex_color: str) -> float:
+    """Perceived brightness 0..1 (HSP): pure red ~0.55, blue ~0.34, black 0, white 1."""
+    r, g, b = (int(hex_color[i:i + 2], 16) / 255 for i in (1, 3, 5))
+    return (0.299 * r * r + 0.587 * g * g + 0.114 * b * b) ** 0.5
+
+
+def _mix(hex_color: str, toward: int, t: float) -> str:
+    rgb = (int(hex_color[i:i + 2], 16) for i in (1, 3, 5))
+    return "#" + "".join(f"{round(c + (toward - c) * t):02X}" for c in rgb)
+
+
+def _on_white(c: str) -> str:
+    """Thumbnails are on white: darken colours that would vanish (white, yellow)."""
+    return _mix(c, 0, 0.45) if _brightness(c) > 0.85 else c
+
+
+def _on_dark(c: str) -> str:
+    """The bed map is dark: lighten dark colours (black, navy) but keep them apart."""
+    return _mix(c, 255, 0.6) if _brightness(c) < 0.4 else c
 
 
 def _num(v: float) -> str:
@@ -47,10 +94,11 @@ def job_bounds(job: dict[str, Any]) -> tuple[float, float, float, float] | None:
     return min(xs), min(ys), max(xs), max(ys)
 
 
-def _body(job: dict[str, Any], stroke: float, colors: dict[str, str]) -> str:
+def _body(job: dict[str, Any], stroke: float, colors: dict[str, str], adjust) -> str:  # type: ignore[no-untyped-def]
     out = []
     for p in job.get("passes", []):
-        color = colors.get(p.get("type", ""), "#888")
+        named = label_color(p.get("label"))
+        color = adjust(named) if named else colors.get(p.get("type", ""), "#888")
         if p.get("type") == "engrave-image":
             for im in p.get("images", []):
                 out.append(f'<image href="{escape(im.get("data", ""), quote=True)}" x="{_num(im["x"])}" '
@@ -76,10 +124,10 @@ def thumbnail_svg(job: dict[str, Any]) -> str:
     return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{_num(w * k)}" height="{_num(h * k)}" '
             f'viewBox="{_num(x)} {_num(y)} {_num(w)} {_num(h)}">'
             f'<rect x="{_num(x)}" y="{_num(y)}" width="{_num(w)}" height="{_num(h)}" fill="#fff"/>'
-            f'{_body(job, max(w, h) / 120, COLORS)}</svg>')
+            f'{_body(job, max(w, h) / 120, COLORS, _on_white)}</svg>')
 
 
 def bed_svg(job: dict[str, Any], bed_width: float, bed_height: float) -> str:
     """The job at its real place on the bed (transparent background), for the kiosk's bed map."""
     return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {_num(bed_width)} {_num(bed_height)}">'
-            f'{_body(job, 2.5, BED_COLORS)}</svg>')
+            f'{_body(job, 2.5, BED_COLORS, _on_dark)}</svg>')
