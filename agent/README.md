@@ -66,24 +66,18 @@ The firmware has no soft limits; the nominal 1220 × 610 mm is only roughly wher
 limit switches are. **Initialize bed** (Move head tab, with a confirm) homes, then for X and
 then Y:
 
-1. **Checks the far switch by hand first.** A big prompt asks the operator to press that
-   switch ("Press the right-hand X2 limit switch by hand now…"). The agent waits up to 60 s
-   to see it in the status frames, then for it to be released, then for the lid to be closed
-   again. A switch that never shows up aborts **before any motion toward it** ("The X2 switch
-   isn't being detected. Check that it's connected and that the carriage presses it. Bed not
-   initialized."). This is in the bed-init sequence itself, not just the page. It was added
-   after a dead X2 switch let the carriage run into the frame.
-2. Travels at seekrate to `bed_init_fast_fraction` (90 %) of the nominal size, then creeps at
+1. Travels at seekrate to `bed_init_fast_fraction` (90 %) of the nominal size, then creeps at
    `bed_init_creep_fraction` × seekrate until the X2/Y2 switch trips, at most
    `bed_init_overrun_mm` (20 mm) past the nominal edge, and reads the position.
-3. Clears the stop and homes (the firmware's homing cycle backs off a pressed switch).
+2. Clears the stop and homes (the firmware's homing cycle backs off a pressed switch).
 
-The prompt has **Cancel**, and Stop also aborts. Failures show as a red banner, not just a
-message. The hand check proves the switch is **wired**, not that the carriage reaches it
-before the frame: before the first Initialize bed, push the carriage by hand (motors off) to
-each far end and check it clicks the X2 and Y2 switches before it touches the frame. The creep
-is 5 % of seekrate (300 mm/min; `bed_init_creep_fraction`, was 10 %) so a missed switch is a
-gentle bump within the 20 mm overrun.
+The lid may be open: the laser is at 0 throughout, and the firmware only gates the laser (not
+motion) on the lid. Stop aborts. Failures show as a red banner, not just a message. There is
+no hand check of the switches any more (removed at the teacher's request once all switches
+were fixed), so test each switch with the Move head lights first and, before the first
+Initialize bed, push the carriage by hand (motors off) to each far end and check it clicks the
+X2 and Y2 switches before it touches the frame. The creep is 5 % of seekrate (300 mm/min) so a
+missed switch is a gentle bump within the 20 mm overrun.
 
 Everything the machine does is logged one line per event in `logs/agent.log`: kiosk actions
 (never the PIN), Initialize bed phases with target and feedrate, limit switches
@@ -95,8 +89,8 @@ off. The travel minus
 From then on it is the bed everywhere: validation, the fit check, jog/move clamping (soft
 limits, so the switches are rarely hit) and the bed map. The kiosk shows the size and date.
 If a switch trips during the fast part, the bed is smaller than the settings say: the kiosk
-says so, the head is recovered, and nothing is saved. If a switch works by hand but the
-carriage doesn't press it within the overrun, it stops there and says so.
+says so, the head is recovered, and nothing is saved. If the carriage doesn't press a switch
+within the overrun, it stops there and says so.
 
 **Limit-switch lights** (Move head tab): left X1, right X2, back Y1, front Y2 (home is the
 back-left corner), lit while the firmware reports the switch pressed. Press a switch by hand

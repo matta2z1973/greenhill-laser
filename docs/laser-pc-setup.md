@@ -58,24 +58,20 @@ Only one program can talk to the Lasersaur at a time.
    back Y1, front Y2. Press each switch with a finger: its light must come on, and go off when
    you let go. **If a light doesn't come on, the laser can't stop at that switch.** Fix the
    wiring before going further.
-7. **Before the first Initialize bed, check the carriage reaches the far switches.** The
-   hand-press check in Initialize bed only proves a switch is wired, not that the carriage
-   presses it before hitting the frame. With the laser and motors off, push the carriage by
-   hand to the right-hand end and to the front: you must hear the X2 and Y2 switches click
-   (and see their lights come on, with the agent running) **before** the carriage touches the
-   frame. If it touches the frame first, adjust the switch before going on.
-8. **Initialize bed** (Move head tab, under STOP). Clear the bed and close the lid, then
-   confirm. The head homes. Before it moves toward the right-hand end, a prompt asks you to
-   **press the right-hand X2 switch by hand**: press it (open the lid if needed) until the
-   prompt says it works, let go, and close the lid. Only then does it run to 90 % of the bed and
-   creep slowly (300 mm/min) the last part until the switch clicks, at most 20 mm past the bed edge. It homes, asks the same for the **front Y2**
-   switch, measures Y, and homes again. If a switch isn't detected it stops right there with
-   a red message and the head never moves toward it; Cancel (or Stop) aborts at any time. The
-   kiosk then shows the measured bed size and date (a few mm either side of 1220 × 610 is
-   normal). The website's editor uses that size too. Re-run it if the switches or belts are
-   adjusted. If it says a switch tripped before 90 % of the bed, check
-   `bed_width`/`bed_height`. If it says the carriage didn't press a switch that works by hand,
-   check the switch's position.
+7. **Before the first Initialize bed, check the carriage reaches the far switches.** With the
+   laser and motors off, push the carriage by hand to the right-hand end and to the front: you
+   must hear the X2 and Y2 switches click (and see their lights come on, with the agent
+   running) **before** the carriage touches the frame. If it touches the frame first, adjust
+   the switch before going on.
+8. **Initialize bed** (Move head tab, under STOP). Clear the bed and confirm; the lid can be
+   open (the laser stays off). The head homes, runs to 90 % of the bed width at full speed,
+   then creeps slowly (300 mm/min) the last part until the right-hand X2 switch clicks, at most
+   20 mm past the bed edge. It homes, does the same toward the front Y2 switch, and homes
+   again. Stop aborts at any time. The kiosk then shows the measured bed size and date (a few
+   mm either side of 1220 × 610 is normal). The website's editor uses that size too. Re-run it
+   if the switches or belts are adjusted. If it says a switch tripped before 90 % of the bed,
+   check `bed_width`/`bed_height`. If it says the carriage didn't press a switch, check the
+   switch's position and wiring.
 
 ## 5. First test cut
 

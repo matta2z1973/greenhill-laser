@@ -85,7 +85,6 @@ def test_kiosk_actions_bed_init_and_jobs_are_logged(rigs, caplog: pytest.LogCapt
     r.client.post("/api/move?x=10&y=20", headers=HDR)
     r.client.post("/api/jog?dx=5&dy=0", headers=HDR)
     r.client.post("/api/initialize-bed", headers=HDR)
-    r.operator()
     r.wait(lambda: r.agent.snapshot()["activity"] is None, timeout=20)
     r.queue(cut_job(SQUARE))
     r.client.post("/api/load/job.json", headers=HDR)
@@ -94,7 +93,7 @@ def test_kiosk_actions_bed_init_and_jobs_are_logged(rigs, caplog: pytest.LogCapt
     r.client.post("/api/trace", headers=HDR)  # refused: no job loaded any more
     lines = agent_lines(caplog)
     for want in ("kiosk: move_to(10.0, 20.0)", "kiosk: jog(5.0, 0.0)", "kiosk: initialize_bed",
-                 "bed init: homing", "bed init: hand check X2, waiting for: press",
+                 "bed init: homing",
                  "bed init X: fast move to x=1098.0 at 6000 mm/min",
                  "bed init X: creep to x=1240.0 at 300 mm/min, looking for X2",
                  "bed init X: X2 tripped at x=1226.00",
@@ -113,11 +112,11 @@ def test_failed_bed_init_and_failed_job_are_logged_as_errors(rigs, caplog: pytes
     caplog.set_level(logging.INFO, logger="greenhill_agent")
     sim = SimulatedDriveboard()
     sim.dead_switches.add("x2")
-    r = rigs(sim=sim, switch_timeout=0.3)
+    r = rigs(sim=sim)
     r.agent.initialize_bed()
-    r.wait(lambda: r.agent.snapshot()["activity"] is None)
+    r.wait(lambda: r.agent.snapshot()["activity"] is None, timeout=20)
     errors = [rec.getMessage() for rec in caplog.records if rec.levelno >= logging.ERROR]
-    assert any(e.startswith("bed init failed: The X2 switch isn't being detected") for e in errors)
+    assert any(e.startswith("bed init failed: The carriage didn't press the X2 switch") for e in errors)
 
 
 def test_firmware_pin_is_never_logged(rigs, caplog: pytest.LogCaptureFixture) -> None:  # type: ignore[no-untyped-def]

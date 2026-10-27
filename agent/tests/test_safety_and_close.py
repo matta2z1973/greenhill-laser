@@ -1,9 +1,4 @@
-"""Initialize bed's hand check of each far switch, the limit-switch lights, and closing the kiosk.
-
-Background: on the real machine the X2 switch never reported, and Initialize bed drove the
-carriage into the frame. Now no motion goes toward a far switch until someone has pressed
-it by hand and the status frames showed it.
-"""
+"""Initialize bed defaults, the limit-switch lights, and closing the kiosk."""
 
 from __future__ import annotations
 
@@ -26,131 +21,6 @@ SCRIPTS = AGENT_DIR / "scripts" / "windows"
 
 def moves_toward(sim: SimulatedDriveboard, axis: int) -> list[tuple]:
     return [e for e in lines(sim) if e[1][axis] > 0.5]
-
-
-def wait_prompt(r, step: str, switch: str = "x2") -> dict:  # type: ignore[no-untyped-def]
-    found: dict = {}
-
-    def ok() -> bool:
-        p = r.agent.snapshot()["bed_init"]["prompt"]
-        if p and p["step"] == step and p["switch"] == switch:
-            found.update(p)
-            return True
-        return False
-
-    r.wait(ok)
-    return found
-
-
-# ------------------------------------------------------------------ the hand check
-
-def test_switch_seen_then_released_then_moves(rigs) -> None:  # type: ignore[no-untyped-def]
-    r = rigs()
-    r.agent.initialize_bed()
-    p = wait_prompt(r, "press")
-    assert p["text"].startswith("Press the right-hand X2 limit switch by hand now")
-    time.sleep(0.2)
-    assert not moves_toward(r.sim, 0), "no motion toward X2 before the switch is seen"
-    r.sim.press("x2")
-    wait_prompt(r, "release")
-    snap = r.agent.snapshot()
-    assert {s["key"]: s["pressed"] for s in snap["limit_switches"]}["x2"]
-    time.sleep(0.2)
-    assert not moves_toward(r.sim, 0), "still no motion while the switch is held"
-    r.sim.release("x2")
-    r.wait(lambda: moves_toward(r.sim, 0))  # now it goes
-    p = wait_prompt(r, "press", "y2")  # and asks again before Y
-    assert p["text"].startswith("Press the front Y2 limit switch by hand now")
-    assert not moves_toward(r.sim, 1)
-    r.operator()
-    r.wait(lambda: r.agent.snapshot()["activity"] is None, timeout=20)
-    assert "Bed initialized: 1224 x 614 mm" in r.agent.snapshot()["message"]
-
-
-def test_switch_never_seen_aborts_without_moving_toward_it(rigs) -> None:  # type: ignore[no-untyped-def]
-    sim = SimulatedDriveboard()
-    sim.dead_switches.add("x2")  # unplugged: pressing it by hand shows nothing
-    r = rigs(sim=sim, switch_timeout=0.5)
-    r.agent.initialize_bed()
-    r.operator()  # the operator does press it
-    r.wait(lambda: r.agent.snapshot()["activity"] is None)
-    snap = r.agent.snapshot()
-    assert snap["message"] == ("Bed initialization failed: The X2 switch isn't being detected. "
-                               "Check that it's connected and that the carriage presses it. "
-                               "Bed not initialized.")
-    assert snap["message_is_error"] and snap["bed_init"]["error"] == snap["message"]
-    assert snap["bed_init"]["prompt"] is None
-    assert not moves_toward(sim, 0) and not sim.crashes
-    assert snap["bed_calibration"] is None
-
-
-def test_without_the_check_a_dead_switch_hits_the_frame() -> None:
-    """What the check prevents: the simulator reproduces the real failure."""
-    sim = SimulatedDriveboard()
-    sim.dead_switches.add("x2")
-    m = DriveboardMachine(lambda: sim, reset_on_connect=False, status_interval=0.03)
-    m.connect()
-    try:
-        m.run([ops.SetIntensity(0), ops.SetFeedrate(600), ops.Move(1300, 0)])
-        deadline = time.monotonic() + 5
-        while not m.job_finished() and time.monotonic() < deadline:
-            time.sleep(0.01)
-        assert sim.crashes == ["x2"] and not m.status().stops  # no stop, no flag
-        assert sim.pos[0] == pytest.approx(1231)  # in the frame, 5 mm past the switch
-    finally:
-        m.close()
-
-
-def test_y2_is_checked_before_moving_toward_it(rigs) -> None:  # type: ignore[no-untyped-def]
-    sim = SimulatedDriveboard()
-    sim.dead_switches.add("y2")
-    r = rigs(sim=sim, switch_timeout=0.5)
-    r.agent.initialize_bed()
-    r.operator()
-    r.wait(lambda: r.agent.snapshot()["activity"] is None, timeout=20)
-    assert "The Y2 switch isn't being detected" in r.agent.snapshot()["message"]
-    assert moves_toward(sim, 0)  # X was measured...
-    assert not moves_toward(sim, 1) and not sim.crashes  # ...but nothing went toward Y2
-
-
-def test_cancel_during_the_prompt(rigs) -> None:  # type: ignore[no-untyped-def]
-    r = rigs()
-    r.agent.initialize_bed()
-    wait_prompt(r, "press")
-    assert r.client.post("/api/initialize-bed/cancel").status_code == 403  # kiosk header
-    assert r.client.post("/api/initialize-bed/cancel", headers=HDR).status_code == 200
-    r.wait(lambda: r.agent.snapshot()["activity"] is None)
-    snap = r.agent.snapshot()
-    assert snap["message"].startswith("Bed initialization canceled. The bed size was not changed.")
-    assert snap["bed_init"]["prompt"] is None and not moves_toward(r.sim, 0)
-    assert r.client.post("/api/initialize-bed/cancel", headers=HDR).status_code == 409
-
-
-def test_stuck_switch_aborts(rigs) -> None:  # type: ignore[no-untyped-def]
-    r = rigs(switch_timeout=0.5)
-    r.agent.initialize_bed()
-    wait_prompt(r, "press")
-    r.sim.press("x2")  # and never lets go
-    r.wait(lambda: r.agent.snapshot()["activity"] is None)
-    assert "The X2 switch still reads as pressed" in r.agent.snapshot()["message"]
-    assert not moves_toward(r.sim, 0)
-
-
-def test_lid_must_be_closed_again_before_moving(rigs) -> None:  # type: ignore[no-untyped-def]
-    r = rigs()
-    r.agent.initialize_bed()
-    wait_prompt(r, "press")
-    r.sim.door_open = True  # opened the lid to reach the switch
-    r.sim.press("x2")
-    wait_prompt(r, "release")
-    r.sim.release("x2")
-    p = wait_prompt(r, "lid")
-    assert p["text"] == "Close the lid to carry on."
-    time.sleep(0.2)
-    assert not moves_toward(r.sim, 0)
-    r.sim.door_open = False
-    r.wait(lambda: moves_toward(r.sim, 0))
-    r.agent.stop()
 
 
 def test_new_bed_init_defaults() -> None:
@@ -183,7 +53,7 @@ def test_page_has_lights_hint_close_and_title(rigs) -> None:  # type: ignore[no-
     assert "✕ Close" in page and "/api/close-kiosk" in page
     assert ("Close the laser screen? The laser keeps taking jobs in the background. "
             "\" +\n                       \"Reopen it with the Greenhill Laser icon on the Desktop.") in page
-    assert "/api/initialize-bed/cancel" in page
+    assert "by hand" not in page.split("bind(\"initbed\"")[1].split("});")[0]
 
 
 # ------------------------------------------------------------------ closing the kiosk

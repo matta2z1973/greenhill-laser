@@ -146,10 +146,6 @@
   .switch .lamp { width: 16px; height: 16px; border-radius: 999px; background: #3a434d; flex: none; }
   .switch.on { background: #4d3d00; color: #ffe08a; font-weight: 800; }
   .switch.on .lamp { background: #ffcc33; box-shadow: 0 0 10px #ffcc33; }
-  #initprompt { position: fixed; inset: 0; z-index: 85; background: rgba(0,0,0,.7); display: grid; place-items: center; }
-  #initprompt .box { background: var(--panel); border: 3px solid var(--warn); border-radius: 16px; padding: 28px; max-width: 620px; display: grid; gap: 18px; }
-  #initprompt-text { font-size: 26px; font-weight: 700; }
-  #initcancel { background: var(--stop); padding: 14px 24px; font-size: 22px; font-weight: 800; justify-self: end; }
 </style>
 </head>
 <body>
@@ -258,14 +254,6 @@
   <p class="muted" id="keyhint"></p>
 </main>
 <div id="pop" hidden><img alt=""></div>
-<div id="initprompt" hidden role="alertdialog" aria-modal="true">
-  <div class="box">
-    <div class="muted">Initialize bed</div>
-    <div id="initprompt-text"></div>
-    <div id="initprompt-lamp" class="switch"><span class="lamp"></span><span></span></div>
-    <button id="initcancel">Cancel</button>
-  </div>
-</div>
 <div id="modal" hidden role="dialog" aria-modal="true">
   <div class="box">
     <div id="modal-text"></div>
@@ -733,15 +721,6 @@ function renderSwitches(s) {
 let initErrorSeen = "";
 function renderBedInit(s) {
   const bi = s.bed_init || {};
-  const prompt = document.getElementById("initprompt");
-  prompt.hidden = !bi.prompt;
-  if (bi.prompt) {
-    document.getElementById("initprompt-text").textContent = bi.prompt.text;
-    const w = (s.limit_switches || []).find(x => x.key === bi.prompt.switch);
-    const lamp = document.getElementById("initprompt-lamp");
-    lamp.className = "switch" + (w && w.pressed ? " on" : "");
-    lamp.lastElementChild.textContent = w ? `${w.label}: ${w.pressed ? "pressed" : "not pressed"}` : "";
-  }
   const err = document.getElementById("initerror");
   err.hidden = !bi.error || bi.error === initErrorSeen;
   document.getElementById("initerror-text").textContent = bi.error || "";
@@ -908,14 +887,10 @@ bind("home", () => post("/api/home"));
 bind("recover", () => post("/api/recover"));
 bind("fwflash", flashFirmware);
 bind("initbed", async () => {
-  if (await confirmBox("The head will travel to the far ends of the bed. Clear the bed and close the lid. " +
-                       "Before each far end you'll be asked to press that limit switch by hand. " +
-                       "That proves the switch is wired, not that the carriage reaches it before the frame: " +
-                       "before the first time, push the carriage by hand (motors off) and check it clicks " +
-                       "the far X2 and Y2 switches before it touches the frame.", "Initialize bed"))
+  if (await confirmBox("The head will travel to the far ends of the bed (laser off) to find the right X2 " +
+                       "and front Y2 switches. Clear the bed. Press STOP at any time to abort.", "Initialize bed"))
     post("/api/initialize-bed");
 });
-bind("initcancel", () => post("/api/initialize-bed/cancel"));
 bind("initerror-ok", () => { initErrorSeen = (state && state.bed_init && state.bed_init.error) || ""; if (state) renderBedInit(state); });
 bind("closekiosk", async () => {
   if (await confirmBox("Close the laser screen? The laser keeps taking jobs in the background. " +
