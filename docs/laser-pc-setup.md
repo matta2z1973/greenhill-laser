@@ -14,16 +14,23 @@ Takes about 20 minutes. The old driveboardapp stays installed as a fallback.
 ## 1. Install Python 3
 
 1. Download Python 3.12 or newer from <https://www.python.org/downloads/windows/>.
-2. Run the installer. Keep **"Use admin privileges when installing py.exe"** and the
-   **py launcher** ticked. "Add python.exe to PATH" is optional.
+2. Run the installer and choose **Customize installation** (not "Install Now", which installs
+   Python for your account only, so student accounts can't start the laser). Keep
+   **py launcher** and **"for all users"** ticked, Next, then tick **"Install Python for all
+   users"** (it goes to `C:\Program Files\Python3xx`). "Add python.exe to PATH" is optional.
 3. Leave Python 2.7 installed; the old app still uses it.
 
 ## 2. Copy in the agent
 
 1. Unzip `greenhill-laser-agent.zip` to **`C:\GreenhillLaser`** (so you have
    `C:\GreenhillLaser\agent\README.md`).
-2. Double-click **`C:\GreenhillLaser\agent\scripts\windows\install.bat`**. It installs the
-   agent and puts a **Greenhill Laser** shortcut on the Desktop and in the Startup folder.
+2. Right-click **`C:\GreenhillLaser\agent\scripts\windows\install.bat`** and choose **Run as
+   administrator**. It installs the agent and puts a **Greenhill Laser** shortcut on every
+   account's Desktop and in the shared Startup folder, and lets every account write the
+   `logs` and `kiosk-browser` folders. Students then use the laser from their own,
+   non-admin accounts. (Double-clicked without admin, it sets things up for your account
+   only.) If it warns that Python is installed only for this account, redo step 1 and run
+   it again; it rebuilds what it needs.
 3. At the end it lists serial ports. The Lasersaur is usually an Arduino or FTDI "USB Serial"
    port. The settings file assumes **COM3** (what the old app uses). If the Lasersaur shows
    a different port, open `C:\GreenhillLaser\agent\profile.local.json` in Notepad and change
@@ -35,7 +42,7 @@ Only one program can talk to the Lasersaur at a time.
 
 - Close the old app (`LasersaurApp.bat` window) if it's running.
 - If it starts automatically at login, remove it from the Startup folder
-  (Win+R → `shell:startup`). Keep its Desktop shortcut as a fallback.
+  (Win+R → `shell:startup`, and for all accounts `shell:common startup`). Keep its Desktop shortcut as a fallback.
 
 ## 4. First start
 
