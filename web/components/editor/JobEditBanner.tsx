@@ -14,6 +14,21 @@ export function JobEditBanner() {
   const mine = profile?.id === job.ownerId;
   const whose = ownerPossessive({ name: job.ownerName, email: job.ownerEmail }, mine);
   const atLaser = ctx.fromKiosk || profile?.role === "machine";
+  if (ctx.embedded) {
+    // the kiosk's Edit tab: one line, the screen is small
+    return (
+      <div className="flex items-center gap-2 border-b border-amber-200 bg-amber-50 px-4 py-1.5 text-sm text-amber-950" role="status">
+        <Icon name="info" className="h-4 w-4 shrink-0" />
+        <p className="min-w-0 flex-1 truncate">
+          <b>
+            Editing {whose} job “{job.name}”.
+          </b>{" "}
+          <b>Save changes</b> queues this version in the same place and loads it on the laser. Their saved design won&apos;t change.
+        </p>
+        {ctx.notice && <span className="shrink-0 text-amber-900/80">{ctx.notice}</span>}
+      </div>
+    );
+  }
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-950" role="status">
       <Icon name="info" className="h-4 w-4 shrink-0" />

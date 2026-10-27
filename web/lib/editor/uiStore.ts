@@ -45,11 +45,22 @@ interface UiState {
   setAllCollapsed(ids: string[], value: boolean): void;
   panels: Panels;
   togglePanel(side: PanelSide): void;
+  /** Open/closed panels for a first visit only (nothing remembered yet), e.g. the kiosk's smaller screen. */
+  panelDefaults(defaults: Partial<Panels>): void;
 }
 
 export const useUi = create<UiState>()((set, get) => ({
   collapsed: typeof window === "undefined" ? {} : read(),
   panels: typeof window === "undefined" ? { left: true, right: true } : readPanels(),
+  panelDefaults(defaults) {
+    let remembered = false;
+    try {
+      remembered = localStorage.getItem(PANELS_KEY) !== null;
+    } catch {
+      /* treat as nothing remembered */
+    }
+    if (!remembered) set({ panels: { ...get().panels, ...defaults } });
+  },
   togglePanel(side) {
     const panels = { ...get().panels, [side]: !get().panels[side] };
     writePanels(panels);

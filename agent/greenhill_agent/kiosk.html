@@ -12,13 +12,17 @@
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text);
-         font: 18px/1.4 system-ui, "Segoe UI", sans-serif; }
-  main { max-width: 1200px; margin: 0 auto; padding: 16px; display: grid; gap: 16px; }
-  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px 20px; }
-  h1 { font-size: 22px; margin: 0; }
-  h2 { font-size: 16px; margin: 0 0 8px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
-  .status { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: center; justify-content: space-between; }
-  .pill { display: inline-block; padding: 6px 14px; border-radius: 999px; font-weight: 700; font-size: 20px; }
+         font: 17px/1.35 system-ui, "Segoe UI", sans-serif; }
+  /* sized for the laser PC's 1280 x 800 screen: the page is exactly one screen tall and only
+     the lists scroll, so START and STOP never scroll away */
+  main { height: 100vh; padding: 10px; display: flex; flex-direction: column; gap: 10px; }
+  main > * { flex: none; }
+  main > [role="tabpanel"] { flex: 1 1 auto; min-height: 0; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 16px; }
+  h1 { font-size: 21px; margin: 0; }
+  h2 { font-size: 15px; margin: 0; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+  .status { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; justify-content: space-between; padding: 8px 14px; }
+  .pill { display: inline-block; padding: 5px 14px; border-radius: 999px; font-weight: 700; font-size: 19px; }
   .pill.ok { background: #18432c; color: #8ff0b5; }
   .pill.busy { background: #173a5c; color: #9cd1ff; }
   .pill.warn { background: #4d3d00; color: #ffe08a; }
@@ -43,11 +47,12 @@
   button { font: inherit; border: 0; border-radius: 14px; color: #fff; cursor: pointer; }
   button:disabled { opacity: .35; cursor: not-allowed; }
   .small { background: #33404d; padding: 8px 14px; font-size: 16px; }
+  #details { font-size: 15px; }
   .blockers { color: var(--warn); margin: 8px 0 0; padding-left: 20px; }
   .msg { min-height: 1.4em; }
   .msg.err { color: #ff9b9b; white-space: pre-wrap; }
   .msg.warn { color: #ffe08a; white-space: pre-wrap; }
-  .jobbtns { display: grid; gap: 8px; flex: none; }
+  .jobbtns { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
   .jobbtns .small { white-space: nowrap; }
   #trace:not(:disabled) { background: #1d5d8a; }
   .fitwarn { margin-top: 8px; padding: 8px 12px; border-radius: 10px; background: #4d3d00; color: #ffe08a; font-size: 16px; }
@@ -65,22 +70,32 @@
   #modal-ok { background: var(--go); padding: 12px 22px; font-weight: 800; }
   progress { width: 100%; height: 22px; }
   table { width: 100%; border-collapse: collapse; }
-  td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line); vertical-align: top; font-size: 16px; }
+  td { text-align: left; padding: 3px 6px; border-bottom: 1px solid var(--line); vertical-align: top; font-size: 15px; }
   .row { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
 
   /* tabs */
   .tabs { display: flex; gap: 8px; }
-  .tabs button { background: transparent; color: var(--muted); padding: 10px 18px; font-weight: 700; border: 2px solid var(--line); }
+  .tabs button { background: transparent; color: var(--muted); padding: 8px 18px; font-weight: 700; border: 2px solid var(--line); }
   .tabs button[aria-selected="true"] { color: var(--text); background: #26303a; border-color: #9cd1ff; }
   [hidden] { display: none !important; }
 
+  /* jobs tab: queue + archive on the left (each scrolls inside), the loaded job and
+     START / PAUSE / STOP on the right */
+  .jobs { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 10px; }
+  .jobs .col { display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+  .jobs .col > * { flex: none; }
+  .listpanel { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+  .listpanel .tiles { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-right: 4px; }
+  #queue-panel { flex: 1 1 60%; }
+  #archive-panel { flex: 1 1 40%; }
   /* drop box + controls */
-  .control { display: grid; grid-template-columns: minmax(0, 2.2fr) 1.2fr 1fr 1fr; gap: 16px; align-items: stretch; }
-  #drop { border: 4px dashed var(--go); border-radius: 16px; padding: 16px; min-height: 190px; transition: background .15s, border-color .15s; }
+  .control { display: grid; grid-template-columns: 1.4fr 1fr 1fr; gap: 10px; align-items: stretch; }
+  #drop { border: 4px dashed var(--go); border-radius: 16px; padding: 12px 14px; flex: 1 1 auto; min-height: 0;
+          overflow-y: auto; transition: background .15s, border-color .15s; }
   #drop.over { background: rgba(31,157,85,.18); border-color: var(--go-hi); border-style: solid; }
   #drop.full { border-style: solid; }
   #drop .empty { height: 100%; display: grid; place-items: center; text-align: center; color: #8ff0b5; font-size: 20px; }
-  .big { font-size: 34px; font-weight: 800; padding: 12px; min-height: 190px; }
+  .big { font-size: 30px; font-weight: 800; padding: 10px; min-height: 120px; }
   #start { background: #2a3a30; color: #7f9a88; }
   #start:not(:disabled) { background: var(--go); color: #fff; box-shadow: 0 0 0 4px rgba(38,192,106,.35), 0 0 28px rgba(38,192,106,.55); animation: glow 1.6s ease-in-out infinite; }
   #start:not(:disabled):hover { background: var(--go-hi); }
@@ -89,25 +104,25 @@
   #stop, .stopbtn { background: var(--stop); } #stop:hover, .stopbtn:hover { background: var(--stop-hi); }
 
   /* tiles */
-  .tiles { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+  .tiles { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; align-content: start; }
   .wrap { position: relative; border-radius: 12px; overflow: hidden; }
   .wrap.lifting .del { visibility: hidden; }  /* dragging: don't show red through the faded tile */
   .wrap .del { position: absolute; right: 0; top: 0; bottom: 0; width: 110px; background: var(--stop); border-radius: 0; font-weight: 800; }
-  .tile { position: relative; display: flex; gap: 14px; align-items: center; padding: 10px 14px; background: var(--tile);
+  .tile { position: relative; display: flex; gap: 12px; align-items: center; padding: 8px 12px; background: var(--tile);
           border-radius: 12px; touch-action: pan-y; user-select: none; transition: transform .18s ease; }
   .tile.dragging { transition: none; }
-  .tile .num { width: 34px; height: 34px; flex: none; display: grid; place-items: center; border-radius: 999px; background: #33404d; font-weight: 800; }
+  .tile .num { width: 30px; height: 30px; flex: none; display: grid; place-items: center; border-radius: 999px; background: #33404d; font-weight: 800; }
   .tile .info { min-width: 0; flex: 1; }
-  .tile .name { font-weight: 700; font-size: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .tile .meta { color: var(--muted); font-size: 15px; }
-  .thumb { width: 96px; height: 64px; flex: none; border-radius: 8px; background: #fff center/contain no-repeat; border: 1px solid var(--line); cursor: zoom-in; }
+  .tile .name { font-weight: 700; font-size: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tile .meta { color: var(--muted); font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .thumb { width: 84px; height: 56px; flex: none; border-radius: 8px; background: #fff center/contain no-repeat; border: 1px solid var(--line); cursor: zoom-in; }
   .thumb.none { background: #2c333c; }
   .grip { color: var(--muted); font-size: 22px; cursor: grab; padding: 0 4px; }
   .ghost { position: fixed; z-index: 50; pointer-events: none; opacity: .92; box-shadow: 0 16px 40px rgba(0,0,0,.6); transform: rotate(-1.5deg); }
   .state { font-size: 13px; font-weight: 800; padding: 3px 10px; border-radius: 999px; }
   .state.done { background: #18432c; color: #8ff0b5; } .state.failed { background: #5a1414; color: #ffb3b3; }
   .state.canceled { background: #33404d; color: #c8d0d8; }
-  .hint { font-size: 14px; color: var(--muted); margin: 6px 0 0; }
+  .hint { font-size: 13px; color: var(--muted); margin: 0; }
   .note { color: #ffe08a; font-size: 15px; }
   #queue-panel { transition: background .15s, box-shadow .15s; }
   #queue-panel.over { background: rgba(31,157,85,.14); box-shadow: inset 0 0 0 4px var(--go-hi); }
@@ -115,37 +130,50 @@
 
   /* archive filters */
   .filters { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-  .filters button { background: #26303a; padding: 6px 12px; font-size: 15px; border: 2px solid transparent; }
+  .filters button { background: #26303a; padding: 5px 10px; font-size: 14px; border: 2px solid transparent; }
   .filters button[aria-pressed="true"] { border-color: #9cd1ff; background: #173a5c; }
-  .filters input { font: inherit; font-size: 15px; background: #26303a; color: var(--text); border: 2px solid var(--line); border-radius: 10px; padding: 4px 8px; color-scheme: dark; }
+  .filters input { font: inherit; font-size: 14px; background: #26303a; color: var(--text); border: 2px solid var(--line); border-radius: 10px; padding: 4px 8px; color-scheme: dark; }
 
   /* hover preview */
   #pop { position: fixed; z-index: 60; pointer-events: none; background: #fff; border-radius: 12px; padding: 8px; box-shadow: 0 20px 50px rgba(0,0,0,.7); }
   #pop img { display: block; width: min(520px, 80vw); height: auto; max-height: 420px; object-fit: contain; }
 
   /* edit tab: the website editor, framed, using the whole width */
-  body.editing main { max-width: none; }
-  #edit { padding: 0; overflow: hidden; position: relative; height: calc(100vh - 128px); min-height: 480px; }
+  #edit { padding: 0; overflow: hidden; position: relative; }
   #edit iframe { border: 0; width: 100%; height: 100%; display: block; background: #f5f5f4; }
   #edit .empty { display: grid; place-items: center; height: 100%; padding: 24px; text-align: center; color: var(--muted); font-size: 20px; }
   #tab-edit .dot { display: inline-block; width: 10px; height: 10px; border-radius: 999px; background: var(--warn); margin-left: 8px; vertical-align: middle; }
   /* move tab */
   /* capped side column: wide firmware controls must not squeeze the bed map */
-  .move { display: grid; grid-template-columns: minmax(0, 1fr) minmax(240px, 320px); gap: 20px; align-items: start; }
-  #bedmap { width: 100%; height: auto; display: block; cursor: crosshair; border-radius: 8px; touch-action: manipulation; }
+  #move { display: flex; flex-direction: column; gap: 8px; }
+  .move { display: grid; grid-template-columns: minmax(0, 1fr) 270px; gap: 16px; flex: 1 1 auto; min-height: 0; }
+  .mapcol { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+  #bedmap { width: 100%; flex: 1 1 auto; min-height: 0; display: block; cursor: crosshair; border-radius: 8px; touch-action: manipulation; }
+  .under { display: flex; gap: 10px 16px; align-items: center; flex-wrap: wrap; }
+  .under .switches { grid-template-columns: repeat(4, auto); }
   #bedmap.off { cursor: not-allowed; opacity: .5; }
-  .pad { display: grid; grid-template-columns: repeat(3, 64px); grid-template-rows: repeat(3, 64px); gap: 8px; }
+  .pad { display: grid; grid-template-columns: repeat(3, 64px); grid-template-rows: repeat(3, 64px); gap: 8px; justify-content: center; }
   .pad button { background: #33404d; font-size: 28px; font-weight: 700; }
   .pad button:not(:disabled):hover { background: #44505e; }
-  .steps { display: flex; gap: 6px; margin-top: 12px; }
+  .steps { display: flex; gap: 6px; justify-content: center; }
   .steps button { background: #26303a; padding: 6px 10px; font-size: 15px; border: 2px solid transparent; }
   .steps button[aria-pressed="true"] { border-color: #9cd1ff; background: #173a5c; }
-  .side { display: grid; gap: 12px; min-width: 0; }
-  .stopbtn { font-size: 26px; font-weight: 800; padding: 18px; }
+  .side { display: flex; flex-direction: column; gap: 10px; min-width: 0; min-height: 0; overflow-y: auto; }
+  .side > * { flex: none; }
+  .stopbtn { font-size: 26px; font-weight: 800; padding: 16px; }
+  details.fwbox summary { cursor: pointer; color: var(--muted); font-size: 15px; padding: 4px 0; }
+  details.fwbox[open] summary { color: var(--text); }
 
-  @media (max-width: 900px) { .control { grid-template-columns: 1fr 1fr 1fr; } #drop { grid-column: 1 / -1; } .big { min-height: 110px; font-size: 28px; } }
-  @media (max-width: 700px) { .move { grid-template-columns: 1fr; } }
+  /* narrower than the laser screen: stack, and let the page scroll again */
+  @media (max-width: 900px) {
+    main { height: auto; min-height: 100vh; }
+    .jobs, .move { grid-template-columns: 1fr; }
+    .listpanel .tiles { max-height: 50vh; }
+    #edit { height: 85vh; }
+  }
   #closekiosk { background: #5a1414; }
+  #keyhint { margin: 0; font-size: 14px; }
+  #keyhint:empty { display: none; }
   .errpanel { background: #5a1414; border-color: #e53935; color: #fff; font-size: 20px; }
   .switches { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
   .switch { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 10px; background: #26303a; font-size: 15px; }
@@ -175,40 +203,42 @@
   </section>
 
   <!-- ================================================================ Jobs tab -->
-  <div id="jobs" role="tabpanel" style="display:grid;gap:16px">
-    <section class="control">
-      <div id="drop" aria-label="Ready to cut: drag a job here"></div>
-      <button id="start" class="big" disabled>START</button>
-      <button id="pause" class="big" disabled>PAUSE</button>
-      <button id="stop" class="big">STOP</button>
-    </section>
-    <section class="panel" style="padding-top:10px;padding-bottom:10px">
-      <div id="progress-wrap" hidden><progress id="progress" max="1" value="0"></progress></div>
-      <ul id="blockers" class="blockers"></ul>
-      <div id="msg" class="msg"></div>
-      <button class="small" id="recover" hidden title="Clear the stop and get the head off the limit switch">Recover from limit switch</button>
-    </section>
-
-    <section class="panel" id="queue-panel">
-      <div class="row"><h2>Queue</h2><button class="small" id="refresh">Refresh</button></div>
-      <ol id="queue" class="tiles"></ol>
-      <p class="hint">Drag a job into the green box to get it ready, then press START. Drag up or down to change the order. Swipe a job left to delete it.</p>
-    </section>
-
-    <section class="panel">
-      <div class="row">
-        <h2>Archive</h2>
-        <div class="filters" id="filters">
-          <button data-days="1" aria-pressed="true">Last day</button>
-          <button data-days="2">2 days</button>
-          <button data-days="7">Week</button>
-          <button data-days="31">Month</button>
-          <label class="muted" style="font-size:15px">Date <input type="date" id="archive-date"></label>
+  <div id="jobs" role="tabpanel" class="jobs">
+    <div class="col">
+      <section class="panel listpanel" id="queue-panel">
+        <div class="row"><h2>Queue</h2><button class="small" id="refresh">Refresh</button></div>
+        <ol id="queue" class="tiles"></ol>
+        <p class="hint">Drag a job into the green box, then press START. Drag up or down to reorder; swipe left to delete.</p>
+      </section>
+      <section class="panel listpanel" id="archive-panel">
+        <div class="row">
+          <h2>Archive</h2>
+          <div class="filters" id="filters">
+            <button data-days="1" aria-pressed="true">Last day</button>
+            <button data-days="2">2 days</button>
+            <button data-days="7">Week</button>
+            <button data-days="31">Month</button>
+            <label class="muted" style="font-size:14px">Date <input type="date" id="archive-date"></label>
+          </div>
         </div>
-      </div>
-      <ul id="archive" class="tiles" style="margin-top:10px"></ul>
-      <p class="hint">Drag a finished job up into the queue to run it again, or straight into the green box. Swipe left to delete.</p>
-    </section>
+        <ul id="archive" class="tiles"></ul>
+        <p class="hint">Drag a finished job into the queue or the green box to run it again. Swipe left to delete.</p>
+      </section>
+    </div>
+    <div class="col">
+      <div id="drop" aria-label="Ready to cut: drag a job here"></div>
+      <section class="control">
+        <button id="start" class="big" disabled>START</button>
+        <button id="pause" class="big" disabled>PAUSE</button>
+        <button id="stop" class="big">STOP</button>
+      </section>
+      <section class="panel" style="padding-top:8px;padding-bottom:8px">
+        <div id="progress-wrap" hidden><progress id="progress" max="1" value="0"></progress></div>
+        <ul id="blockers" class="blockers"></ul>
+        <div id="msg" class="msg"></div>
+        <button class="small" id="recover" hidden title="Clear the stop and get the head off the limit switch">Recover from limit switch</button>
+      </section>
+    </div>
   </div>
 
   <!-- ================================================================ Edit tab -->
@@ -224,7 +254,7 @@
       <button class="small" id="togglecut" aria-pressed="true">Hide cut</button>
     </div>
     <div class="move">
-      <div>
+      <div class="mapcol">
         <svg id="bedmap" viewBox="-10 -10 1240 630" role="img" aria-label="Laser bed: click to move the head there">
           <rect id="bedrect" x="0" y="0" width="1220" height="610" fill="#0c0f12" stroke="#2c333c" stroke-width="3"/>
           <g id="grid" stroke="#1d242c" stroke-width="1"></g>
@@ -234,7 +264,13 @@
           <g id="head"><circle r="14" fill="none" stroke="#ff5252" stroke-width="4"/><path d="M-26 0H26M0 -26V26" stroke="#ff5252" stroke-width="3"/></g>
           <text id="hover" fill="#9aa5b1" font-size="28" x="1210" y="600" text-anchor="end"></text>
         </svg>
-        <div class="muted" style="font-size:15px;margin-top:6px">The loaded job is drawn where it will cut. Click the bed to move the head there; the laser stays off.</div>
+        <div class="muted" style="font-size:14px">The loaded job is drawn where it will cut. Click the bed to move the head there; the laser stays off.</div>
+        <div class="under">
+          <div class="switches" id="switches" aria-label="Limit switches"></div>
+          <span class="bedinfo" id="bedinfo"></span>
+          <button class="small" id="initbed" title="Measure the bed between the limit switches">Initialize bed</button>
+        </div>
+        <div class="hint">Press a switch by hand: its light should come on. If it doesn't, the laser can't stop there.</div>
       </div>
       <div class="side">
         <div class="pad">
@@ -248,10 +284,8 @@
           <button data-step="1">1 mm</button><button data-step="10" aria-pressed="true">10 mm</button><button data-step="50">50 mm</button>
         </div>
         <button class="stopbtn" id="stop2">STOP</button>
-        <div class="switches" id="switches" aria-label="Limit switches"></div>
-        <div class="hint">Press a switch by hand: its light should come on. If it doesn't, the laser can't stop there.</div>
-        <div class="bedinfo" id="bedinfo"></div>
-        <button class="small" id="initbed" title="Measure the bed between the limit switches">Initialize bed</button>
+        <details class="fwbox">
+        <summary>Firmware (teachers)</summary>
         <div class="fw" id="fwpanel">
           <div><strong>Firmware</strong> <span id="fwcurrent" class="muted"></span></div>
           <select id="fwversion" aria-label="Firmware version"></select>
@@ -260,6 +294,7 @@
           <div id="fwnote" class="muted"></div>
           <pre id="fwlog" hidden></pre>
         </div>
+        </details>
       </div>
     </div>
   </section>
@@ -547,17 +582,17 @@ function renderDrop(s) {
     `<td>${p.speed} mm/min</td><td>${p.power}%</td><td>${p.repeat > 1 ? "×" + p.repeat : ""}</td></tr>`).join("");
   drop.innerHTML =
     `<div class="row" style="align-items:flex-start;flex-wrap:nowrap">` +
-      `<div class="thumb" data-thumb="${esc(j.id)}" style="width:132px;height:88px;background-image:url('${thumbUrl(j.id)}')"></div>` +
-      `<div style="flex:1;min-width:0"><div style="font-size:24px;font-weight:800">${esc(j.name)}</div>` +
+      `<div class="thumb" data-thumb="${esc(j.id)}" style="width:120px;height:80px;background-image:url('${thumbUrl(j.id)}')"></div>` +
+      `<div style="flex:1;min-width:0"><div style="font-size:22px;font-weight:800;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(j.name)}</div>` +
       (j.submitted_by ? `<div>from ${esc(j.submitted_by)}</div>` : "") +
-      `<div class="muted" style="font-size:15px">about ${esc(j.est_time)} · air assist ${j.air_assist ? "on" : "off"}` +
+      `<div class="muted" style="font-size:14px">about ${esc(j.est_time)} · air assist ${j.air_assist ? "on" : "off"}` +
       (b ? ` · area ${b[0].toFixed(0)},${b[1].toFixed(0)} to ${b[2].toFixed(0)},${b[3].toFixed(0)} mm` : "") + `</div>` +
       (j.note ? `<div class="note">⚠ ${esc(j.note)}</div>` : "") + `</div>` +
-      `<div class="jobbtns">` +
-        (s.run_state === "idle" ? `<button class="small" id="unload" title="Put it back in the queue">✕ Unload</button>` : "") +
-        `<button class="small" id="trace" disabled>Trace boundary</button>` +
-        (j.edit_url && s.run_state === "idle" ? `<button class="small" id="editjob" title="Change it on the Edit tab">✎ Edit this job</button>` : "") +
-      `</div>` +
+    `</div>` +
+    `<div class="jobbtns">` +
+      (s.run_state === "idle" ? `<button class="small" id="unload" title="Put it back in the queue">✕ Unload</button>` : "") +
+      `<button class="small" id="trace" disabled>Trace boundary</button>` +
+      (j.edit_url && s.run_state === "idle" ? `<button class="small" id="editjob" title="Change it on the Edit tab">✎ Edit this job</button>` : "") +
     `</div>` +
     (j.too_big ? `<div class="fitwarn bad">${esc(j.too_big)}</div>` : "") +
     (j.fit_warning ? `<div class="fitwarn">${esc(j.fit_warning)}</div>` : "") +

@@ -6,6 +6,7 @@ import { useEditor } from "@/lib/editor/store";
 import { loadJobForEdit } from "@/lib/jobEdit";
 import { parseEditParams } from "@/lib/jobEditModel";
 import { parseSessionMessage, tellKiosk } from "@/lib/kioskEmbed";
+import { useUi } from "@/lib/editor/uiStore";
 import { useSession } from "@/lib/sessionStore";
 import { signInWithKioskSession } from "@/lib/supabase/client";
 import { EditorLoader } from "../editor/EditorLoader";
@@ -26,6 +27,8 @@ export function KioskEditPage() {
       queueMicrotask(() => setState({ kind: "error", message: "This page only works inside the laser's kiosk screen (its Edit tab). Use the queue to edit a job from anywhere else." }));
       return;
     }
+    // the laser screen is 1280 x 800: start with the help-only Arrange panel tucked away
+    useUi.getState().panelDefaults({ right: false });
     const { jobId } = parseEditParams(window.location.search);
     let started = false;
     const onMessage = (e: MessageEvent) => {
