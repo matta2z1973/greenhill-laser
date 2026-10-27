@@ -48,8 +48,8 @@ Only one program can talk to the Lasersaur at a time.
      running and taking jobs; double-click the Desktop icon to open the screen again (it
      won't start a second agent). Close is refused while a job is running.
    - The kiosk uses its own Edge profile (`agent\kiosk-browser`), so it never touches other
-     Edge windows. Sign in to the website **inside the kiosk** (the first time you use Edit
-     this job); that sign-in stays in the kiosk profile.
+     Edge windows. The **Edit** tab opens the website editor on the loaded job, already signed
+     in as the laser PC: change steps, speed, power or position, then **Save changes**.
 3. The kiosk should show the machine as **connected** and **ready**. If not, check the port
    (step 2.3), the USB cable, and `C:\GreenhillLaser\agent\logs\agent.log`.
 4. Press **Home**. The head should move to the home corner, as with the old app.

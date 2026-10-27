@@ -6,6 +6,8 @@ export interface JobEditContext {
   job: EditableJob;
   /** Opened from the kiosk on the laser PC: return there after Update job. */
   fromKiosk: boolean;
+  /** Inside the kiosk's Edit tab (/kiosk-edit): Save changes tells the kiosk instead of navigating. */
+  embedded?: boolean;
   source: "design" | "job-file";
   notice?: string;
 }

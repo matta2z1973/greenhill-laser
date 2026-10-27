@@ -155,3 +155,25 @@ describe("queue rows", () => {
     expect(jobFromRow(row).note).toBeNull();
   });
 });
+
+describe("kiosk Edit tab (/kiosk-edit)", () => {
+  it("only takes a session from the laser PC's kiosk origins", async () => {
+    const { parseSessionMessage, KIOSK_ORIGINS } = await import("@/lib/kioskEmbed");
+    const msg = { type: "lasersaur:session", access_token: "a", refresh_token: "r" };
+    expect(KIOSK_ORIGINS).toEqual(["http://127.0.0.1:8765", "http://localhost:8765"]);
+    expect(parseSessionMessage("http://127.0.0.1:8765", msg)).toEqual({ access_token: "a", refresh_token: "r" });
+    expect(parseSessionMessage("http://localhost:8765", msg)).not.toBeNull();
+    expect(parseSessionMessage("https://evil.example", msg)).toBeNull();
+    expect(parseSessionMessage("http://127.0.0.1:9999", msg)).toBeNull();
+    expect(parseSessionMessage("http://127.0.0.1:8765", { ...msg, type: "other" })).toBeNull();
+    expect(parseSessionMessage("http://127.0.0.1:8765", { ...msg, access_token: "" })).toBeNull();
+    expect(parseSessionMessage("http://127.0.0.1:8765", "lasersaur:session")).toBeNull();
+  });
+
+  it("is reachable without a cookie session (the kiosk sends one)", async () => {
+    const { isPublicPath } = await import("@/lib/supabase/proxy");
+    expect(isPublicPath("/kiosk-edit")).toBe(true);
+    expect(isPublicPath("/edit")).toBe(false);
+    expect(isPublicPath("/queue")).toBe(false);
+  });
+});

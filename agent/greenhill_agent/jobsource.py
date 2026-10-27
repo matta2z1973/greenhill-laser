@@ -137,6 +137,10 @@ class JobSource(ABC):
         """(image bytes, media type) for a queued or archived job, if one can be made."""
         return None
 
+    def editor_session(self) -> dict[str, Any]:
+        """A web session for the kiosk's Edit tab (access_token, refresh_token, expires_in)."""
+        raise JobSourceError("This job source has no web editor")
+
 
 def _in_range(t: datetime | None, since: datetime | None, until: datetime | None) -> bool:
     if t is None:
@@ -355,6 +359,22 @@ class SupabaseJobSource(JobSource):
         if r.status_code != 200:
             raise JobSourceError(f"machine sign-in failed ({r.status_code}): {r.text[:200]}")
         self._store_session(r.json())
+
+    def editor_session(self) -> dict[str, Any]:
+        """A separate sign-in of the machine account for the kiosk's Edit tab. Never the
+        agent's own session: the editor refreshes its tokens on its own, and Supabase
+        refresh tokens are single-use, so sharing one would sign the agent out."""
+        try:
+            r = self._http.post("/auth/v1/token", params={"grant_type": "password"},
+                                json={"email": self._email, "password": self._password})
+        except httpx.HTTPError as e:
+            raise JobSourceError("The laser PC couldn't reach the website; check the internet "
+                                 "connection") from e
+        if r.status_code != 200:
+            raise JobSourceError(f"The laser PC couldn't sign in to the website ({r.status_code})")
+        s = r.json()
+        return {"access_token": s["access_token"], "refresh_token": s.get("refresh_token", ""),
+                "expires_in": s.get("expires_in", 3600)}
 
     def _store_session(self, s: dict[str, Any]) -> None:
         self._token = s["access_token"]

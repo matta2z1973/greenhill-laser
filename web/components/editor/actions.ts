@@ -12,6 +12,7 @@ import { getMyProfile } from "@/lib/auth";
 import { useJobEdit } from "@/lib/editor/jobEditStore";
 import { replaceEditedJob } from "@/lib/jobEdit";
 import { afterUpdateUrl } from "@/lib/jobEditModel";
+import { tellKiosk } from "@/lib/kioskEmbed";
 import { useSession } from "@/lib/sessionStore";
 
 /** Measured bed (kiosk "Initialize bed") or the built-in size. */
@@ -154,7 +155,8 @@ export async function saveCurrentDesign() {
 
 /**
  * "Update job" when editing someone's waiting job (/edit): build + validate, send the new version
- * (it keeps the original's place in line), then go back to the kiosk or the queue.
+ * (it keeps the original's place in line), then go back to the kiosk or the queue (or, in the
+ * kiosk's Edit tab, "Save changes": tell the kiosk, which loads the new copy).
  * Returns errors to show; on success the page navigates away.
  */
 export async function updateEditedJob(): Promise<string[]> {
@@ -173,7 +175,9 @@ export async function updateEditedJob(): Promise<string[]> {
       estSeconds: Math.round(estimateJob(job, currentProfile()).totalSeconds),
       thumbnail: await renderThumbnail(scene, { width: 720, height: 480 }).catch(() => null),
     });
-    window.location.assign(afterUpdateUrl(newId, ctx.fromKiosk));
+    // In the kiosk's Edit tab: the kiosk loads the new copy and reopens it here.
+    if (ctx.embedded) tellKiosk({ type: "lasersaur:saved", jobId: newId });
+    else window.location.assign(afterUpdateUrl(newId, ctx.fromKiosk));
     return [];
   } catch (e) {
     return [e instanceof Error ? e.message : "The job couldn't be updated."];

@@ -77,7 +77,10 @@ def create_app(agent: Agent) -> FastAPI:
 
     @app.get("/", response_class=HTMLResponse)
     def index() -> HTMLResponse:
-        return HTMLResponse(page, headers={"Cache-Control": "no-store"})
+        # never framed by another page (it has Start); it frames only the web editor itself
+        return HTMLResponse(page, headers={"Cache-Control": "no-store",
+                                           "X-Frame-Options": "DENY",
+                                           "Content-Security-Policy": "frame-ancestors 'none'"})
 
     @app.get("/favicon.ico")
     def favicon() -> Response:
@@ -182,6 +185,17 @@ def create_app(agent: Agent) -> FastAPI:
     @app.post("/api/load/{job_id}")
     def load(job_id: str) -> JSONResponse:
         return act(agent.load, job_id)
+
+    @app.post("/api/editor-session")
+    def editor_session() -> JSONResponse:
+        # POST, so the kiosk header is required: other pages on this PC can't fetch the tokens
+        log.info("kiosk: editor_session")
+        try:
+            session = agent.editor_session()
+        except AgentError as e:
+            log.info("kiosk: editor_session refused: %s", e)
+            return JSONResponse({"ok": False, "error": str(e)}, status_code=409)
+        return JSONResponse({"ok": True, "session": session}, headers={"Cache-Control": "no-store"})
 
     @app.post("/api/unload")
     def unload() -> JSONResponse:

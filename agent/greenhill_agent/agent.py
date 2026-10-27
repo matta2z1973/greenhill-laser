@@ -505,10 +505,21 @@ class Agent:
         return dataclasses.replace(self.profile, bed_width=w or bw, bed_height=h or bh)
 
     def edit_url(self, job_id: str) -> str | None:
-        """Where "Edit this job" goes (web app queue only; folder jobs have no editor)."""
+        """The editor page the kiosk's Edit tab frames (web app queue only; folder jobs have
+        no editor). It gets its session from editor_session(), not a sign-in page."""
         if not self.source.supports_editing:
             return None
-        return f"{self.profile.web_url.rstrip('/')}/edit?job={quote(job_id, safe='')}&from=kiosk"
+        return f"{self.profile.web_url.rstrip('/')}/kiosk-edit?job={quote(job_id, safe='')}"
+
+    def editor_session(self) -> dict[str, Any]:
+        """Sign the Edit tab's editor in as the laser PC (kiosk only; the tokens go to the
+        framed editor page, never into the log)."""
+        if not self.source.supports_editing:
+            raise AgentError("Jobs from this queue can't be edited")
+        try:
+            return self.source.editor_session()
+        except JobSourceError as e:
+            raise AgentError(str(e)) from e
 
     def unload(self) -> None:
         with self.lock:

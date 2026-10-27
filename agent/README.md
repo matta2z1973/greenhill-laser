@@ -44,7 +44,7 @@ git-ignored and layered on top of the defaults; start from `profile.local.exampl
 | `bed_init_fast_fraction`, `bed_init_creep_fraction` | 0.9, 0.05 | Initialize bed: travel at seekrate to 90 % of the bed, then creep at 5 % of seekrate (300 mm/min) to the switch. |
 | `bed_init_overrun_mm`, `bed_margin_mm` | 20, 2 | How far past the nominal bed to creep looking for X2/Y2 (was 100: kept small so a failed switch stops close to the edge); how much to keep clear of them. |
 | `kiosk.browser_profile_dir` | `kiosk-browser` | The kiosk's own Edge profile (relative to `agent/`); ✕ Close ends only that Edge. |
-| `web_url` | `https://greenhill-laser.vercel.app` | The web app, for **Edit this job**. |
+| `web_url` | `https://greenhill-laser.vercel.app` | The web app, framed by the **Edit** tab. |
 | `firmware_pin` | unset | Teacher PIN for the kiosk's firmware update. **Only in `profile.local.json`.** Unset = firmware updates disabled. |
 | `kiosk.port` | 8765 | Kiosk is always on 127.0.0.1. |
 | `kiosk.start_keys` | `[]` | `KeyboardEvent.code` values that press Start. Off by default: Start is the on-screen button only. Set `["F13"]` for a USB arcade button. |
@@ -105,7 +105,7 @@ checked against the bed. If it sticks out but would fit, the whole job is shifte
 smallest amount, the kiosk explains it ("This job went 12 mm past the right edge, so it was
 moved 12 mm left to fit. It's OK to cut, but please fix the file."), and Start stays blocked
 until a **Trace boundary** has run. Too big for the bed: Start is blocked with a plain
-message (use **Edit this job**). Raster lead-ins outside the bed are clamped, as before.
+message (use the **Edit** tab). Raster lead-ins outside the bed are clamped, as before.
 
 **Trace boundary** (under Unload) moves the head around the job's laser bounds at seekrate
 with intensity 0 on every move, like the old app's boundary button. It needs the machine
@@ -135,12 +135,23 @@ moving. Then it closes the serial port, runs the bundled avrdude (output shown l
 reconnects and checks the reported version. CLI: `python -m greenhill_agent firmware list`
 and `... firmware flash 26.00 --port COM3`. See [`docs/firmware.md`](../docs/firmware.md).
 
-### Edit this job (web queue only)
+### Edit tab (web queue only)
 
-**Edit this job** (loaded job and queue tiles) opens `{web_url}/edit?job=<id>&from=kiosk` in
-the kiosk window itself (kiosk-mode Edge may block popups). After saving, the website comes
-back to `http://127.0.0.1:<port>/?load=<new job id>`, and the kiosk loads that job if it is
-queued and drops the parameter. The original becomes canceled ("Replaced by an edited copy")
+The kiosk's third tab, **Edit**, frames the website editor (`{web_url}/kiosk-edit?job=<id>`):
+step tiles with colour, speed, power and passes, and the bed to move the cuts. It opens on
+the loaded job, or on any queued job via **✎ Edit** on its tile. Nobody signs in: the
+editor asks the kiosk by `postMessage`; the kiosk gets a session from `POST
+/api/editor-session` (kiosk header required, tokens never logged), a **separate** password
+sign-in of the machine account (refresh tokens are single-use, so it never shares the
+agent's), and posts it only to the editor's origin. The website only lets
+`http://127.0.0.1:8765` / `http://localhost:8765` frame `/kiosk-edit` (CSP
+`frame-ancestors`); every other page and the kiosk itself refuse framing.
+
+**Save changes** swaps the waiting job for the edited copy (`staff_replace_job`, same place
+in line); the kiosk then loads the copy and reopens it in the tab. Edits are only on the
+laser after Save changes. Unsaved changes put a dot on the tab, survive switching tabs, and
+Start or editing another job asks first. The old `/?load=<id>` return still works. The
+original becomes canceled ("Replaced by an edited copy")
 and is dropped from the kiosk like any web cancel. Job notes (`jobs.note`, e.g. "Edited at
 the laser") show on tiles and on the loaded job.
 
@@ -183,8 +194,8 @@ small **Home** and **✕ Close**.
   jobs; the Desktop icon reopens it. The agent ends only the Edge processes started with that
   exact kiosk profile folder (found by command line, `taskkill /T` on that tree), never
   another Edge window. It is refused while a job is running, paused, or the head is moving, so
-  the on-screen Stop is never taken away mid-cut. Keyboard fallback: **Alt+F4**. The website
-  sign-in used by **Edit this job** lives in that kiosk profile, not the teacher's usual Edge.
+  the on-screen Stop is never taken away mid-cut. Keyboard fallback: **Alt+F4**. The Edit tab
+  needs no website sign-in (see Edit tab above).
 
 - **Jobs tab:** queued jobs are tiles in queue order. Drag the one you want into the green
   box (or start with `--auto-load` to load the oldest automatically); START lights up when the

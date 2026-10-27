@@ -123,6 +123,12 @@
   #pop { position: fixed; z-index: 60; pointer-events: none; background: #fff; border-radius: 12px; padding: 8px; box-shadow: 0 20px 50px rgba(0,0,0,.7); }
   #pop img { display: block; width: min(520px, 80vw); height: auto; max-height: 420px; object-fit: contain; }
 
+  /* edit tab: the website editor, framed, using the whole width */
+  body.editing main { max-width: none; }
+  #edit { padding: 0; overflow: hidden; position: relative; height: calc(100vh - 128px); min-height: 480px; }
+  #edit iframe { border: 0; width: 100%; height: 100%; display: block; background: #f5f5f4; }
+  #edit .empty { display: grid; place-items: center; height: 100%; padding: 24px; text-align: center; color: var(--muted); font-size: 20px; }
+  #tab-edit .dot { display: inline-block; width: 10px; height: 10px; border-radius: 999px; background: var(--warn); margin-left: 8px; vertical-align: middle; }
   /* move tab */
   /* capped side column: wide firmware controls must not squeeze the bed map */
   .move { display: grid; grid-template-columns: minmax(0, 1fr) minmax(240px, 320px); gap: 20px; align-items: start; }
@@ -158,6 +164,7 @@
     <nav class="tabs" role="tablist">
       <button role="tab" id="tab-jobs" aria-selected="true" aria-controls="jobs">Jobs</button>
       <button role="tab" id="tab-move" aria-selected="false" aria-controls="move">Move head</button>
+      <button role="tab" id="tab-edit" aria-selected="false" aria-controls="edit">Edit</button>
     </nav>
     <button class="small" id="home" title="Run the homing cycle (also clears errors)">Home</button>
     <button class="small" id="closekiosk" title="Close this screen (the laser keeps taking jobs)">✕ Close</button>
@@ -203,6 +210,11 @@
       <p class="hint">Drag a finished job up into the queue to run it again, or straight into the green box. Swipe left to delete.</p>
     </section>
   </div>
+
+  <!-- ================================================================ Edit tab -->
+  <section id="edit" role="tabpanel" class="panel" hidden>
+    <div class="empty" id="edit-empty">Load a job (or tap ✎ Edit on a job tile) to change its steps, speed, power or position here.</div>
+  </section>
 
   <!-- ================================================================ Move tab -->
   <section id="move" role="tabpanel" class="panel" hidden>
@@ -298,9 +310,74 @@ function confirmBox(text, okLabel) {
 }
 const modalOpen = () => !document.getElementById("modal").hidden;
 
-// "Edit this job": the website editor in this same window (kiosk-mode Edge may block popups).
-// It comes back to /?load=<id of the edited copy>.
-function openEditor(url) { if (url) location.href = url; }
+// ---- Edit tab: the website editor (/kiosk-edit) framed here -------------------------------
+// It asks for the laser PC's session ("ready"); we fetch one from the agent and post it only to
+// the editor's own origin. "Save changes" swaps the waiting job for the edited copy ("saved"):
+// we load that copy and reopen it. The frame stays alive while other tabs are shown.
+let editorUrl = null, editorDirty = false, editorReady = false, editorTimer = null;
+const editorFrame = () => document.querySelector("#edit iframe");
+const editorOrigin = () => editorUrl ? new URL(editorUrl).origin : null;
+
+function setEditorDirty(d) {
+  editorDirty = d;
+  document.getElementById("tab-edit").innerHTML = "Edit" + (d ? '<span class="dot" title="Unsaved changes"></span>' : "");
+}
+
+async function openEditor(url, opts = {}) {
+  if (!url) return;
+  if (url !== editorUrl) {
+    if (editorDirty && !opts.force && !(await confirmBox("The Edit tab has unsaved changes. Throw them away and edit this job instead?", "Discard changes"))) {
+      showTab("edit");
+      return;
+    }
+    editorUrl = url;
+    editorReady = false;
+    setEditorDirty(false);
+    const panel = document.getElementById("edit");
+    panel.querySelector(".empty").hidden = true;
+    let f = editorFrame();
+    if (f) f.remove();
+    f = document.createElement("iframe");
+    f.title = "Job editor";
+    f.src = url;
+    panel.appendChild(f);
+    clearTimeout(editorTimer);
+    editorTimer = setTimeout(() => {
+      if (editorReady) return;
+      const empty = panel.querySelector(".empty");
+      empty.textContent = "The editor didn't load. Check the laser PC's internet connection, then tap the Edit tab again.";
+      empty.hidden = false;
+      editorFrame()?.remove();
+      editorUrl = null;
+    }, 25000);
+  }
+  showTab("edit");
+}
+
+window.addEventListener("message", async (e) => {
+  const f = editorFrame();
+  if (!f || e.source !== f.contentWindow || e.origin !== editorOrigin()) return;
+  const m = e.data || {};
+  if (m.type === "lasersaur:ready") {
+    editorReady = true;
+    try {
+      const r = await fetch("/api/editor-session", { method: "POST", headers: { "X-Greenhill-Kiosk": "1" } });
+      const body = await r.json();
+      if (!body.ok) { showMsg(body.error, true); return; }
+      f.contentWindow.postMessage({ type: "lasersaur:session", ...body.session }, editorOrigin());
+    } catch (err) { showMsg("Agent not responding: " + err, true); }
+  } else if (m.type === "lasersaur:dirty") {
+    setEditorDirty(!!m.dirty);
+  } else if (m.type === "lasersaur:saved" && typeof m.jobId === "string") {
+    setEditorDirty(false);
+    dropKey = ""; queueKey = "";
+    const body = await post("/api/load/" + encodeURIComponent(m.jobId));
+    if (body && body.ok) showMsg("Changes saved to the queue, and the edited job is loaded.");
+    const next = new URL(editorUrl);
+    next.searchParams.set("job", m.jobId);
+    openEditor(next.toString(), { force: true });
+  }
+});
 
 function esc(s) {
   return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -387,13 +464,27 @@ try { if (localStorage.getItem("lasersaur:statuspanel") === "1") toggleStatusPan
 
 // ---- tabs ------------------------------------------------------------------------
 function showTab(name) {
-  for (const t of ["jobs", "move"]) {
+  document.body.classList.toggle("editing", name === "edit");
+  for (const t of ["jobs", "move", "edit"]) {
     document.getElementById("tab-" + t).setAttribute("aria-selected", String(t === name));
     document.getElementById(t).hidden = t !== name;
   }
 }
 document.getElementById("tab-jobs").onclick = (e) => { e.currentTarget.blur(); showTab("jobs"); };
 document.getElementById("tab-move").onclick = (e) => { e.currentTarget.blur(); showTab("move"); };
+document.getElementById("tab-edit").onclick = (e) => {
+  e.currentTarget.blur();
+  // already editing something: just show it; otherwise open the loaded job, if it can be edited
+  if (editorUrl) return showTab("edit");
+  const j = state && state.job;
+  if (j && j.edit_url && state.run_state === "idle") return openEditor(j.edit_url);
+  const empty = document.querySelector("#edit .empty");
+  empty.textContent = j && state.run_state !== "idle" ? "A job is running. It can be edited once it has finished or been stopped."
+    : j ? "This job didn't come from the website, so it can't be edited here."
+    : "Load a job (or tap ✎ Edit on a job tile) to change its steps, speed, power or position here.";
+  empty.hidden = false;
+  showTab("edit");
+};
 const onMoveTab = () => !document.getElementById("move").hidden;
 
 // ---- render ------------------------------------------------------------------------
@@ -465,7 +556,7 @@ function renderDrop(s) {
       `<div class="jobbtns">` +
         (s.run_state === "idle" ? `<button class="small" id="unload" title="Put it back in the queue">✕ Unload</button>` : "") +
         `<button class="small" id="trace" disabled>Trace boundary</button>` +
-        (j.edit_url && s.run_state === "idle" ? `<button class="small" id="editjob" title="Open it in the editor on the website">✎ Edit this job</button>` : "") +
+        (j.edit_url && s.run_state === "idle" ? `<button class="small" id="editjob" title="Change it on the Edit tab">✎ Edit this job</button>` : "") +
       `</div>` +
     `</div>` +
     (j.too_big ? `<div class="fitwarn bad">${esc(j.too_big)}</div>` : "") +
@@ -490,7 +581,7 @@ function tileHtml(j, opts) {
       `<div class="info"><div class="name">${esc(j.name)}</div><div class="meta">${meta}</div>` +
       (j.error ? `<div class="msg err" style="font-size:15px">${esc(j.error)}</div>` : "") +
       (j.note ? `<div class="note">⚠ ${esc(j.note)}</div>` : "") + `</div>` +
-      (!opts.archive && j.edit_url ? `<button class="small edit" data-edit="${esc(j.edit_url)}" title="Open it in the editor on the website">✎ Edit</button>` : "") +
+      (!opts.archive && j.edit_url ? `<button class="small edit" data-edit="${esc(j.edit_url)}" title="Change it on the Edit tab">✎ Edit</button>` : "") +
       (opts.archive ? `<span class="state ${esc(j.status)}">${esc(j.status === "done" ? "Done" : j.status === "failed" ? "Failed" : "Canceled")}</span>` : "") +
       `<span class="grip" title="${opts.archive ? "Drag into the queue to run again" : "Drag into the green box"}">⠿</span>` +
     `</div></li>`;
@@ -879,7 +970,10 @@ async function poll() {
 function bind(id, fn) {
   document.getElementById(id).addEventListener("click", (e) => { e.currentTarget.blur(); fn(); });
 }
-bind("start", () => post("/api/start"));
+bind("start", async () => {
+  if (editorDirty && !(await confirmBox("The Edit tab has unsaved changes. Start the job as it is in the queue (without them)?", "Start anyway"))) return;
+  post("/api/start");
+});
 bind("pause", () => post(state && state.run_state === "paused" ? "/api/resume" : "/api/pause"));
 bind("stop", () => post("/api/stop"));
 bind("stop2", () => post("/api/stop"));

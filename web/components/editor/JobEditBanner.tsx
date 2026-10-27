@@ -21,11 +21,20 @@ export function JobEditBanner() {
         <b>
           Editing {whose} job{atLaser ? " at the laser" : ""}: “{job.name}”.
         </b>{" "}
-        {mine ? "Your" : "Their"} saved design won&apos;t change. <b>Update job</b> sends this version and keeps its place in line.
+        {mine ? "Your" : "Their"} saved design won&apos;t change.{" "}
+        {ctx.embedded ? (
+          <>
+            <b>Save changes</b> puts this version in the queue (same place in line) and loads it on the laser.
+          </>
+        ) : (
+          <>
+            <b>Update job</b> sends this version and keeps its place in line.
+          </>
+        )}
         {ctx.notice && <span className="block text-amber-900/80">{ctx.notice}</span>}
         {ctx.source === "job-file" && !ctx.notice && <span className="block text-amber-900/80">No saved design was linked, so this was rebuilt from the queued job.</span>}
       </p>
-      {ctx.fromKiosk && (
+      {ctx.fromKiosk && !ctx.embedded && (
         <a href={kioskHomeUrl()} className="rounded-lg bg-white px-3 py-1 font-semibold text-amber-950 ring-1 ring-amber-300 hover:bg-amber-100">
           ← Back to the laser
         </a>

@@ -6,8 +6,8 @@ import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import { supabaseEnv } from "./env";
 
-/** Paths that work without a session. */
-export const PUBLIC_PATHS = ["/login"];
+/** Paths that work without a session. /kiosk-edit gets the laser PC's session from the kiosk instead. */
+export const PUBLIC_PATHS = ["/login", "/kiosk-edit"];
 
 export const isPublicPath = (path: string) => PUBLIC_PATHS.some((p) => path === p || path.startsWith(`${p}/`));
 

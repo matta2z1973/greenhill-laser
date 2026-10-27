@@ -4,6 +4,7 @@ limit recovery (homing and the future firmware back-off), and the kiosk edit flo
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import time
 from datetime import datetime
@@ -533,8 +534,7 @@ def test_edit_urls_only_for_the_web_queue(rigs) -> None:  # type: ignore[no-unty
     snap = r.agent.snapshot()
     assert snap["can_edit"]
     q = snap["queue"][0]
-    assert q["edit_url"] == ("https://laser.example/edit?job=8a0f4a8e-1111-4c4c-9999-000000000001"
-                             "&from=kiosk")
+    assert q["edit_url"] == "https://laser.example/kiosk-edit?job=8a0f4a8e-1111-4c4c-9999-000000000001"
     assert q["note"] == "Edited at the laser"
     r.agent.load(q["id"])
     job = r.agent.snapshot()["job"]
@@ -543,6 +543,38 @@ def test_edit_urls_only_for_the_web_queue(rigs) -> None:  # type: ignore[no-unty
     folder.queue(cut_job(SQUARE))
     assert folder.agent.snapshot()["queue"][0]["edit_url"] is None
     assert not folder.agent.snapshot()["can_edit"]
+
+
+def test_editor_session_is_a_separate_sign_in_for_the_kiosk_only(rigs, caplog) -> None:  # type: ignore[no-untyped-def]
+    caplog.set_level(logging.INFO, logger="greenhill_agent")
+    fake = FakeSupabase()
+    r = supabase_rig(rigs, fake)
+    r.agent.refresh_queue()  # the agent's own session
+    own = set(fake.valid_tokens)
+    assert r.client.post("/api/editor-session").status_code == 403  # kiosk header required
+    assert r.client.get("/api/editor-session").status_code == 405  # never a plain GET
+    res = r.client.post("/api/editor-session", headers=HDR)
+    assert res.status_code == 200 and res.headers["cache-control"] == "no-store"
+    session = res.json()["session"]
+    assert session["access_token"] not in own and session["refresh_token"]
+    assert set(session) == {"access_token", "refresh_token", "expires_in"}
+    r.agent.refresh_queue()  # the agent keeps working on its own tokens
+    text = " | ".join(rec.getMessage() for rec in caplog.records)
+    assert "kiosk: editor_session" in text
+    assert session["access_token"] not in text and session["refresh_token"] not in text
+    folder = rigs()
+    res = folder.client.post("/api/editor-session", headers=HDR)
+    assert res.status_code == 409 and "can't be edited" in res.json()["error"]
+
+
+def test_kiosk_page_cannot_be_framed_and_has_the_edit_tab(rigs) -> None:  # type: ignore[no-untyped-def]
+    res = rigs().client.get("/")
+    assert res.headers["x-frame-options"] == "DENY"
+    assert res.headers["content-security-policy"] == "frame-ancestors 'none'"
+    page = res.text
+    for needle in ('id="tab-edit"', 'id="edit"', "/api/editor-session", '"lasersaur:session"',
+                   "e.origin !== editorOrigin()", "e.source !== f.contentWindow"):
+        assert needle in page, needle
 
 
 def test_default_web_url() -> None:
@@ -580,7 +612,7 @@ def test_load_param_for_a_job_that_is_not_queued_is_refused(rigs) -> None:  # ty
 
 def test_kiosk_page_has_edit_load_trace_and_init_controls(rigs) -> None:  # type: ignore[no-untyped-def]
     page = rigs().client.get("/").text
-    for needle in ('params.get("load")', "history.replaceState", "location.href = url",
+    for needle in ('params.get("load")', "history.replaceState", "openEditor(j.edit_url)",
                    "/api/trace", "/api/initialize-bed", "/api/recover",
                    "The head will travel to the far ends of the bed (laser off)"):
         assert needle in page, needle

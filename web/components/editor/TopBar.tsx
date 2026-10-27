@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
+import { useJobEdit } from "@/lib/editor/jobEditStore";
 import { useEditor } from "@/lib/editor/store";
 import { useView } from "@/lib/editor/viewStore";
 import { ACCEPTED_EXTENSIONS } from "@/lib/import";
@@ -21,6 +22,8 @@ interface Props {
 
 export function TopBar({ mode = "design", onErrors, onOpen, onDuplicate }: Props) {
   const editingJob = mode === "job";
+  // the kiosk's Edit tab: no links away from the editor, no sign-out (it's the laser PC's session)
+  const embedded = useJobEdit((s) => !!s.ctx?.embedded);
   const name = useEditor((s) => s.scene.name);
   const canUndo = useEditor((s) => s.past.length > 0);
   const canRedo = useEditor((s) => s.future.length > 0);
@@ -40,7 +43,7 @@ export function TopBar({ mode = "design", onErrors, onOpen, onDuplicate }: Props
 
   return (
     <header className="flex h-14 shrink-0 items-center gap-3 border-b border-stone-200 bg-white px-3">
-      <Logo />
+      {!embedded && <Logo />}
 
       <input
         aria-label="Design name"
@@ -102,11 +105,15 @@ export function TopBar({ mode = "design", onErrors, onOpen, onDuplicate }: Props
           {busy === "download" ? "Preparing…" : "Download"}
         </Button>
         <Button variant="primary" icon="send" onClick={() => void run("queue")} disabled={busy !== null}>
-          {editingJob ? (busy === "queue" ? "Updating…" : "Update job") : busy === "queue" ? "Queueing…" : "Queue job"}
+          {embedded
+            ? busy === "queue" ? "Saving…" : "Save changes"
+            : editingJob ? (busy === "queue" ? "Updating…" : "Update job") : busy === "queue" ? "Queueing…" : "Queue job"}
         </Button>
-        <div className="ml-1 border-l border-stone-200 pl-2">
-          <UserNav />
-        </div>
+        {!embedded && (
+          <div className="ml-1 border-l border-stone-200 pl-2">
+            <UserNav />
+          </div>
+        )}
       </div>
     </header>
   );
