@@ -105,8 +105,12 @@ class Agent:
                  publish_bed_size: bool = True, firmware: FirmwareStore | None = None,
                  firmware_runner: Runner | None = None,
                  firmware_reconnect_timeout: float = 30.0,
-                 kiosk_browser: KioskBrowser | None = None) -> None:
+                 kiosk_browser: KioskBrowser | None = None,
+                 recover_abandoned: bool = True) -> None:
         self.machine = machine
+        # put jobs a previous run left loaded/running back in the queue, once, at the first
+        # queue refresh (False for --simulate: it shares the live queue with the laser PC)
+        self._recover_pending = recover_abandoned
         # False for --simulate: a simulated bed must never become the live site's bed size
         self.publish_bed_size = publish_bed_size
         self.source = source
@@ -364,6 +368,15 @@ class Agent:
     # ------------------------------------------------------------------ queue
 
     def refresh_queue(self) -> None:
+        if self._recover_pending:
+            try:
+                ids = self.source.recover_abandoned()
+                self._recover_pending = False
+                if ids:
+                    log.warning("put %d job(s) left loaded or running by the last run back in "
+                                "the queue: %s", len(ids), ", ".join(ids))
+            except Exception as e:  # offline at start: try again on the next refresh
+                log.error("checking for jobs left loaded by the last run failed: %s", e)
         try:
             queued = self.source.list_queued()
         except Exception as e:
@@ -834,10 +847,12 @@ class Agent:
     def initialize_bed(self) -> None:
         """Measure the travel to the X2 and Y2 switches (kiosk "Initialize bed").
 
-        Home; then per axis: travel at seek rate to bed_init_fast_fraction of the configured
-        bed, creep until the switch trips (at most bed_init_overrun_mm past the bed edge) and
-        read the position, clear the stop and home (the homing cycle backs off a pressed
-        switch). The travel minus bed_margin_mm becomes the effective bed. The lid may be
+        Home; then travel at seek rate to bed_init_fast_fraction of the configured bed and
+        slow straight into a creep (one run, no stop in between) until the far switch trips,
+        at most bed_init_overrun_mm past the bed edge, and read the position. With
+        direction-aware limit firmware X and Y go together, diagonally (see
+        _init_measure_both); otherwise one axis at a time with a homing cycle between (the
+        only way off a pressed switch). Finally home. The travel minus bed_margin_mm becomes the effective bed. The lid may be
         open: the laser stays at 0 and the firmware only gates the laser on the lid. Runs in
         a background thread; Stop aborts it.
         """
@@ -905,7 +920,43 @@ class Agent:
             reasons = ", ".join(STOP_MESSAGES.get(k, k) for k in sorted(st.stops))
             raise AgentError(f"Homing failed during bed initialization: {reasons}")
 
+    def _init_creep_ops(self, fast: Move, far: Move) -> list[Any]:
+        """Seek rate to `fast`, then creep toward `far` in the same run: the planner slows
+        into the (straight-on) creep segment instead of stopping between them."""
+        p = self.profile
+        return [Absolute(), SetIntensity(0), SetFeedrate(p.seekrate), fast,
+                SetFeedrate(p.seekrate * p.bed_init_creep_fraction), far]
+
+    def _init_too_small(self, st: MachineStatus, limits: frozenset[str], axis: int,
+                        fast_to: float) -> AgentError:
+        """A switch tripped before the fast part was done: the bed is smaller than the
+        settings. Get off the switch and say so; nothing is saved."""
+        p = self.profile
+        nominal = p.bed_width if axis == 0 else p.bed_height
+        hit_at = st.pos[axis]
+        self.machine.recover_from_limit()
+        self._init_wait(180)
+        return AgentError(
+            f"Hit {limit_names(limits)} at {hit_at:.0f} mm, before {fast_to:.0f} mm "
+            f"({p.bed_init_fast_fraction:.0%} of the {nominal:g} mm bed in the settings). "
+            "The bed is smaller than the settings say, so nothing was saved. The head was "
+            "moved off the switch; check bed_width/bed_height in the profile.")
+
+    def _init_not_pressed(self, keys: list[str]) -> AgentError:
+        names = " and ".join(k.upper() for k in keys)
+        return AgentError(f"The carriage didn't press the {names} switch "
+                          f"within {self.profile.bed_init_overrun_mm:g} mm past the bed edge in "
+                          "the settings. Check where the switch sits and that the carriage "
+                          "reaches it. Bed not initialized; press Home.")
+
+    @staticmethod
+    def _init_other_stop(st: MachineStatus) -> AgentError:
+        reasons = ", ".join(STOP_MESSAGES.get(k, k) for k in sorted(st.stops))
+        return AgentError(f"The machine stopped during bed initialization: {reasons}")
+
     def _init_measure(self, axis: int) -> float:
+        """One axis from home (firmware without limit back-off): fast to 90 %, slow into
+        the creep, and read the position where the far switch trips."""
         p = self.profile
         label = "XY"[axis]
         key = f"{label.lower()}2"
@@ -921,45 +972,91 @@ class Agent:
         self._init_msg(f"moving toward the {side} of the bed...")
         log.info("bed init %s: fast move to %s=%.1f at %g mm/min", label, label.lower(), fast_to,
                  p.seekrate)
-        self.machine.run([Absolute(), SetIntensity(0), SetFeedrate(p.seekrate), at(fast_to)])
-        st = self._init_wait(fast_to / p.seekrate * 60 + 60)
-        if st.stops:
-            limits = st.stops & LIMIT_STOP_KEYS
-            if not limits:
-                reasons = ", ".join(STOP_MESSAGES.get(k, k) for k in sorted(st.stops))
-                raise AgentError(f"The machine stopped during bed initialization: {reasons}")
-            hit_at = st.pos[axis]
-            self.machine.recover_from_limit()
-            self._init_wait(180)
-            raise AgentError(
-                f"Hit {limit_names(limits)} at {hit_at:.0f} mm, before {fast_to:.0f} mm "
-                f"({p.bed_init_fast_fraction:.0%} of the {nominal:g} mm bed in the settings). "
-                "The bed is smaller than the settings say, so nothing was saved. The head was "
-                "moved off the switch; check bed_width/bed_height in the profile.")
-        self._init_msg(f"creeping toward the {label}2 limit switch...")
         log.info("bed init %s: creep to %s=%.1f at %g mm/min, looking for %s", label,
                  label.lower(), far, creep, key.upper())
-        self.machine.run([SetIntensity(0), SetFeedrate(creep), at(far)])
-        st = self._init_wait((far - fast_to) / creep * 60 + 60)
+        self.machine.run(self._init_creep_ops(at(fast_to), at(far)))
+        st = self._init_wait(fast_to / p.seekrate * 60 + (far - fast_to) / creep * 60 + 60)
+        if st.stops - LIMIT_STOP_KEYS:
+            raise self._init_other_stop(st)
+        limits = st.stops & LIMIT_STOP_KEYS
+        if limits and st.pos[axis] < fast_to - 0.5:
+            raise self._init_too_small(st, limits, axis, fast_to)
         if key in st.stops:
             log.info("bed init %s: %s tripped at %s=%.2f", label, key.upper(), label.lower(),
                      st.pos[axis])
             return float(st.pos[axis])
-        if st.stops:
-            reasons = ", ".join(STOP_MESSAGES.get(k, k) for k in sorted(st.stops))
-            raise AgentError(f"The machine stopped during bed initialization: {reasons}")
-        raise AgentError(f"The carriage didn't press the {label}2 switch "
-                         f"within {p.bed_init_overrun_mm:g} mm past the bed edge in the settings. "
-                         "Check where the switch sits and that the carriage reaches it. Bed not "
-                         "initialized; press Home.")
+        if limits:
+            raise self._init_other_stop(st)
+        raise self._init_not_pressed([key])
+
+    def _init_measure_both(self) -> tuple[float, float]:
+        """Both axes at once (direction-aware limit firmware): from home, diagonally to 90 %
+        of the bed, slowing into a creep toward the far corner. The first switch to trip
+        stops the head; it steps back off that switch (keeping its position), then creeps
+        the other axis alone until that switch trips too."""
+        p = self.profile
+        fast = (round(p.bed_width * p.bed_init_fast_fraction, 2),
+                round(p.bed_height * p.bed_init_fast_fraction, 2))
+        far = (p.bed_width + p.bed_init_overrun_mm, p.bed_height + p.bed_init_overrun_mm)
+        creep = p.seekrate * p.bed_init_creep_fraction
+        found: dict[str, float] = {}
+
+        def record(st: MachineStatus) -> None:
+            if st.stops - LIMIT_STOP_KEYS:
+                raise self._init_other_stop(st)
+            limits = st.stops & LIMIT_STOP_KEYS
+            for axis, key in ((0, "x2"), (1, "y2")):
+                if key in limits and key not in found and st.pos[axis] < fast[axis] - 0.5:
+                    raise self._init_too_small(st, limits, axis, fast[axis])
+            if limits - {"x2", "y2"}:
+                raise self._init_other_stop(st)
+            for axis, key in ((0, "x2"), (1, "y2")):
+                if key in limits and key not in found:
+                    found[key] = float(st.pos[axis])
+                    log.info("bed init: %s tripped at %s=%.2f", key.upper(), "xy"[axis],
+                             st.pos[axis])
+
+        self._init_msg("moving diagonally toward the front right corner...")
+        log.info("bed init XY: fast move to x=%.1f y=%.1f at %g mm/min", fast[0], fast[1],
+                 p.seekrate)
+        log.info("bed init XY: creep to x=%.1f y=%.1f at %g mm/min, looking for X2 and Y2",
+                 far[0], far[1], creep)
+        self.machine.run(self._init_creep_ops(Move(*fast), Move(*far)))
+        secs = max(fast) / p.seekrate * 60 + max(far[0] - fast[0], far[1] - fast[1]) / creep * 60
+        record(self._init_wait(secs + 60))
+        if not found:
+            raise self._init_not_pressed(["x2", "y2"])
+        if len(found) == 1:
+            first = next(iter(found))
+            key, axis = ("y2", 1) if first == "x2" else ("x2", 0)
+            self._init_msg(f"{first.upper()} found; creeping toward the {key.upper()} switch...")
+            # step back off the first switch; direction-aware firmware keeps the position
+            self.machine.recover_from_limit()
+            self._init_wait(60)
+            st = self.machine.status()
+            if st.stops & LIMIT_STOP_KEYS:
+                raise AgentError(f"Couldn't move off the {first.upper()} switch. Bed not "
+                                 "initialized; press Home.")
+            target = Move(far[0], st.pos[1]) if axis == 0 else Move(st.pos[0], far[1])
+            log.info("bed init %s: creep to %s=%.1f at %g mm/min, looking for %s", "XY"[axis],
+                     "xy"[axis], far[axis], creep, key.upper())
+            self.machine.run([Absolute(), SetIntensity(0), SetFeedrate(creep), target])
+            record(self._init_wait((far[axis] - st.pos[axis]) / creep * 60 + 60))
+            if key not in found:
+                raise self._init_not_pressed([key])
+        return found["x2"], found["y2"]
 
     def _bed_init_main(self) -> None:
         try:
             self._init_home("homing...")
-            tx = self._init_measure(0)
-            self._init_home(f"X2 switch at {tx:.1f} mm; clearing the stop and homing...")
-            ty = self._init_measure(1)
-            self._init_home(f"Y2 switch at {ty:.1f} mm; clearing the stop and homing...")
+            if self.machine.limit_backoff_supported():
+                tx, ty = self._init_measure_both()
+            else:  # today's firmware can't move along a pressed switch: one axis at a time
+                tx = self._init_measure(0)
+                self._init_home(f"X2 switch at {tx:.1f} mm; clearing the stop and homing...")
+                ty = self._init_measure(1)
+            self._init_home(f"Switches at {tx:.1f} x {ty:.1f} mm; clearing the stop and "
+                            "homing...")
             when = datetime.now(timezone.utc).replace(microsecond=0)
             cal = BedCalibration.from_measurement(tx, ty, when, self.profile.bed_margin_mm)
             log.info("bed init done: switches at %.2f x %.2f mm, bed %g x %g mm", tx, ty,

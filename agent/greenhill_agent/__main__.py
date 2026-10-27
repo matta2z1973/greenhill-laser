@@ -106,6 +106,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         sim_extra["firmware_runner"] = simulated_flash_runner
     agent = Agent(machine, source, profile, auto_load=args.auto_load,
                   calibration=CalibrationStore(cal_file), publish_bed_size=not args.simulate,
+                  recover_abandoned=not args.simulate,
                   **sim_extra)
     agent.tick()  # first connection attempt before the page comes up
     agent.refresh_queue()

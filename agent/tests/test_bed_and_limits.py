@@ -637,3 +637,104 @@ def test_publish_bed_size_updates_machine_row() -> None:
 def test_folder_source_publish_is_a_noop(tmp_path: Path) -> None:
     LocalFolderJobSource(tmp_path).publish_bed_size(1, 2, datetime.now())
     assert httpx  # (httpx imported for the fake source)
+
+
+# ------------------------------------------------------------------ initialize bed: smooth creep, diagonal
+
+def count_calls(obj: Any, name: str) -> list[int]:
+    """Wrap obj.name to count calls (returns the live counter)."""
+    n = [0]
+    orig = getattr(obj, name)
+
+    def wrapped(*a: Any, **k: Any) -> Any:
+        n[0] += 1
+        return orig(*a, **k)
+
+    setattr(obj, name, wrapped)
+    return n
+
+
+def test_initialize_bed_slows_into_the_creep_without_stopping(rigs) -> None:  # type: ignore[no-untyped-def]
+    r = rigs(sim=SimulatedDriveboard(travel=(1226, 616)))
+    runs = count_calls(r.machine, "run")
+    homes = count_calls(r.machine, "home")
+    r.agent.initialize_bed()
+    r.wait(lambda: r.agent.snapshot()["activity"] is None, timeout=20)
+    assert "Bed initialized: 1224 x 614 mm" in r.agent.snapshot()["message"]
+    # today's firmware: one run per axis (fast + creep queued together), homing between
+    assert runs[0] == 2 and homes[0] == 3
+
+
+def diagonal_rig(rigs, travel: tuple[float, float]):  # type: ignore[no-untyped-def]
+    return rigs(sim=SimulatedDriveboard(travel=travel, direction_aware_limits=True, version=26.0))
+
+
+def test_initialize_bed_goes_diagonally_with_direction_aware_firmware(rigs) -> None:  # type: ignore[no-untyped-def]
+    r = diagonal_rig(rigs, (1226, 616))
+    homes = count_calls(r.machine, "home")
+    r.agent.initialize_bed()
+    r.wait(lambda: r.agent.snapshot()["activity"] is None, timeout=30)
+    snap = r.agent.snapshot()
+    assert "Bed initialized: 1224 x 614 mm" in snap["message"], snap["message"]
+    cal = snap["bed_calibration"]
+    assert cal["measured_x_mm"] == pytest.approx(1226) and cal["measured_y_mm"] == pytest.approx(616)
+    assert homes[0] == 2  # first and last only: no homing between X and Y
+    moves = lines(r.sim)
+    assert all(e[3] == 0 for e in moves)  # laser off throughout
+    assert any(e[2] == 6000 and e[1][:2] == pytest.approx((1098, 549)) for e in moves)  # diagonal, fast
+    # the simulator logs where each move ended: the diagonal creep (both axes moving) stops
+    # where Y2 trips first, then X alone creeps on to X2 with Y held just off the Y2 switch
+    creep = [e[1][:2] for e in moves if e[2] == 300]
+    assert 1098 < creep[0][0] < 1226 and creep[0][1] == pytest.approx(616)
+    assert creep[-1][0] == pytest.approx(1226) and 600 < creep[-1][1] < 616
+    assert r.machine.status().pos[:2] == (0.0, 0.0) and not r.machine.status().stops
+
+
+def test_diagonal_bed_smaller_than_settings_is_reported(rigs) -> None:  # type: ignore[no-untyped-def]
+    r = diagonal_rig(rigs, (1226, 500))
+    r.agent.initialize_bed()
+    r.wait(lambda: r.agent.snapshot()["activity"] is None, timeout=30)
+    snap = r.agent.snapshot()
+    assert "Hit the front Y limit at 500 mm, before 549 mm" in snap["message"], snap["message"]
+    assert snap["bed_calibration"] is None
+
+
+def test_diagonal_switch_out_of_reach_is_reported(rigs) -> None:  # type: ignore[no-untyped-def]
+    r = diagonal_rig(rigs, (1250, 616))  # X2 further than nominal + 20 mm
+    r.agent.initialize_bed()
+    r.wait(lambda: r.agent.snapshot()["activity"] is None, timeout=30)
+    msg = r.agent.snapshot()["message"]
+    assert "The carriage didn't press the X2 switch within 20 mm" in msg, msg
+    assert r.agent.snapshot()["bed_calibration"] is None
+    assert max(e[1][0] for e in lines(r.sim)) == pytest.approx(1240)
+
+
+def test_jobs_left_loaded_or_running_go_back_in_the_queue_at_start(rigs) -> None:  # type: ignore[no-untyped-def]
+    fake = FakeSupabase()
+    fake.add_job("8a0f4a8e-1111-4c4c-9999-000000000001", status="loaded")
+    fake.add_job("8a0f4a8e-1111-4c4c-9999-000000000002", status="running", stop_requested=True)
+    fake.add_job("8a0f4a8e-1111-4c4c-9999-000000000003", status="loaded", machine_id="other")
+    fake.add_job("8a0f4a8e-1111-4c4c-9999-000000000004", status="done")
+    r = supabase_rig(rigs, fake)
+    r.agent.refresh_queue()
+    jobs = fake.jobs
+    assert jobs["8a0f4a8e-1111-4c4c-9999-000000000001"]["status"] == "queued"
+    run = jobs["8a0f4a8e-1111-4c4c-9999-000000000002"]
+    assert run["status"] == "queued" and not run["stop_requested"]
+    assert run["error"].startswith("The laser PC restarted during this job")
+    assert jobs["8a0f4a8e-1111-4c4c-9999-000000000003"]["status"] == "loaded"  # another machine's
+    assert jobs["8a0f4a8e-1111-4c4c-9999-000000000004"]["status"] == "done"
+    assert [q["id"][-1] for q in r.agent.snapshot()["queue"]] == ["1", "2"]  # original order
+    # only once: a job loaded later in this run is left alone
+    jobs["8a0f4a8e-1111-4c4c-9999-000000000001"]["status"] = "loaded"
+    r.agent.refresh_queue()
+    assert jobs["8a0f4a8e-1111-4c4c-9999-000000000001"]["status"] == "loaded"
+
+
+def test_simulator_never_touches_jobs_left_loaded(rigs) -> None:  # type: ignore[no-untyped-def]
+    fake = FakeSupabase()
+    fake.add_job("8a0f4a8e-1111-4c4c-9999-000000000001", status="loaded")
+    r = supabase_rig(rigs, fake)
+    r.agent._recover_pending = False  # what run --simulate passes (recover_abandoned=False)
+    r.agent.refresh_queue()
+    assert fake.jobs["8a0f4a8e-1111-4c4c-9999-000000000001"]["status"] == "loaded"

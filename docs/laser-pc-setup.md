@@ -64,10 +64,12 @@ Only one program can talk to the Lasersaur at a time.
    running) **before** the carriage touches the frame. If it touches the frame first, adjust
    the switch before going on.
 8. **Initialize bed** (Move head tab, under STOP). Clear the bed and confirm; the lid can be
-   open (the laser stays off). The head homes, runs to 90 % of the bed width at full speed,
-   then creeps slowly (300 mm/min) the last part until the right-hand X2 switch clicks, at most
-   20 mm past the bed edge. It homes, does the same toward the front Y2 switch, and homes
-   again. Stop aborts at any time. The kiosk then shows the measured bed size and date (a few
+   open (the laser stays off). The head homes, runs at full speed to 90 % of the bed and slows
+   (without stopping) to a creep (300 mm/min) until the far switch clicks, at most 20 mm past
+   the bed edge. With firmware **26.00** it does X and Y together, diagonally toward the
+   front-right corner: when one switch clicks it steps off it and creeps the other axis to its
+   switch, then homes once. With **18.07** it does X, homes, does Y, and homes again. Stop
+   aborts at any time. The kiosk then shows the measured bed size and date (a few
    mm either side of 1220 × 610 is normal). The website's editor uses that size too. Re-run it
    if the switches or belts are adjusted. If it says a switch tripped before 90 % of the bed,
    check `bed_width`/`bed_height`. If it says the carriage didn't press a switch, check the

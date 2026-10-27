@@ -137,6 +137,11 @@ class JobSource(ABC):
         """(image bytes, media type) for a queued or archived job, if one can be made."""
         return None
 
+    def recover_abandoned(self) -> list[str]:
+        """At agent start: jobs this machine left claimed (the agent closed or crashed with
+        one loaded or running) go back to the queue in their old place. Returns their ids."""
+        return []
+
     def editor_session(self) -> dict[str, Any]:
         """A web session for the kiosk's Edit tab (access_token, refresh_token, expires_in)."""
         raise JobSourceError("This job source has no web editor")
@@ -359,6 +364,22 @@ class SupabaseJobSource(JobSource):
         if r.status_code != 200:
             raise JobSourceError(f"machine sign-in failed ({r.status_code}): {r.text[:200]}")
         self._store_session(r.json())
+
+    def recover_abandoned(self) -> list[str]:
+        """Loaded jobs go back to "queued" as they were; running or paused ones too, with a
+        note, because part of them may already be cut. queued_at is untouched, so each keeps
+        its place in line."""
+        ids = []
+        for status, values in (
+                ("loaded", {"status": "queued", "progress": 0}),
+                ("running,paused", {"status": "queued", "progress": 0, "stop_requested": False,
+                                    "started_at": None, "error": 'The laser PC restarted during this job; check the material before running it again.'})):
+            r = self._request("PATCH", "/rest/v1/jobs",
+                              params={"machine_id": f"eq.{self.machine_id}",
+                                      "status": f"in.({status})"},
+                              json=values, headers={"Prefer": "return=representation"})
+            ids += [row["id"] for row in r.json()]
+        return ids
 
     def editor_session(self) -> dict[str, Any]:
         """A separate sign-in of the machine account for the kiosk's Edit tab. Never the

@@ -63,13 +63,21 @@ running jobs carry on and finish normally; queue updates are retried on the next
 ### Initialize bed (measured bed size)
 
 The firmware has no soft limits; the nominal 1220 × 610 mm is only roughly where the far
-limit switches are. **Initialize bed** (Move head tab, with a confirm) homes, then for X and
-then Y:
+limit switches are. **Initialize bed** (Move head tab, with a confirm) homes, then travels at
+seekrate to `bed_init_fast_fraction` (90 %) of the nominal size and slows straight into a
+creep at `bed_init_creep_fraction` × seekrate (both moves in one run, so the planner
+decelerates into the creep instead of stopping) until the far switch trips, at most
+`bed_init_overrun_mm` (20 mm) past the nominal edge, and reads the position. Then:
 
-1. Travels at seekrate to `bed_init_fast_fraction` (90 %) of the nominal size, then creeps at
-   `bed_init_creep_fraction` × seekrate until the X2/Y2 switch trips, at most
-   `bed_init_overrun_mm` (20 mm) past the nominal edge, and reads the position.
-2. Clears the stop and homes (the firmware's homing cycle backs off a pressed switch).
+- **Firmware 26.00 (direction-aware limits):** X and Y together, diagonally toward the
+  front-right corner. The first switch to trip stops the head; it steps back off it (keeping
+  the position) and creeps the other axis alone to its switch. Then it homes once.
+- **Firmware 18.07:** a pressed switch blocks all motion and only homing gets off it, so it
+  does X, homes, does Y, homes.
+
+At start the agent puts jobs it left `loaded`, `running` or `paused` (closed or crashed
+mid-job) back in the queue in their old place; running ones get a note to check the
+material. `--simulate` skips this, since it shares the live queue with the laser PC.
 
 The lid may be open: the laser is at 0 throughout, and the firmware only gates the laser (not
 motion) on the lid. Stop aborts. Failures show as a red banner, not just a message. There is

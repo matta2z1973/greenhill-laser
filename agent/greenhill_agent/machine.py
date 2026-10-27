@@ -133,6 +133,11 @@ class Machine(ABC):
     def homing_in_progress(self) -> bool:
         return False
 
+    def limit_backoff_supported(self) -> bool:
+        """Direction-aware limit firmware (26.00+): the head can move off, or along, a
+        pressed switch without homing."""
+        return False
+
     @property
     def port(self) -> str | None:
         """The serial port it is connected on (for a firmware update), if known."""
