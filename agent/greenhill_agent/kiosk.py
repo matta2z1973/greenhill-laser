@@ -178,6 +178,10 @@ def create_app(agent: Agent) -> FastAPI:
     def requeue(job_id: str, load: bool = False) -> JSONResponse:
         return act(agent.requeue, job_id, load)
 
+    @app.post("/api/reset-controller")
+    def reset_controller() -> JSONResponse:
+        return act(agent.reset_controller)
+
     @app.post("/api/delete/{job_id:path}")
     def delete(job_id: str) -> JSONResponse:
         return act(agent.delete, job_id)

@@ -117,6 +117,21 @@ Only one program can talk to the Lasersaur at a time.
 - The agent starts at login and restarts itself if it ever exits. Log:
   `C:\GreenhillLaser\agent\logs\agent.log`.
 
+## If the laser stops mid-cut or stops answering
+
+The agent now notices when the controller board restarts by itself, goes silent for 5 s, or the
+USB writes keep timing out: the job fails with the reason (for example "Lost connection to the
+machine: the controller restarted by itself"), and the agent reconnects on its own. Lost
+"buffer free" signals on a noisy USB line no longer stall a cut; the log says "acknowledgements
+were lost (electrical noise?)" when that happens.
+
+If it doesn't recover, press **Reset laser** on the Move head tab. It restarts the Driveboard's
+Arduino over USB (the same reset it gets every time the port opens), stopping any cut, then
+reconnects. Press Home afterwards. The log (`logs\agent.log`) shows which fault happened; a
+"Serial transmission error", a controller that restarts, or one that goes silent all point at
+the hardware: the USB cable (try a short, shielded one with a ferrite, away from the stepper and
+laser power wiring), the Driveboard's 5 V supply, and grounding.
+
 ## Updating later
 
 Either unzip a newer `greenhill-laser-agent.zip` over `C:\GreenhillLaser` (keep your

@@ -264,6 +264,9 @@ class ParseEvents:
     frames: list[dict[str, Any]] = field(default_factory=list)  # completed status frames
     stop_markers: list[int] = field(default_factory=list)  # stop flags seen (triggers housekeeping)
     errors: list[str] = field(default_factory=list)
+    # per frame: did the firmware say idle (empty rx buffer, no moves queued), whatever the host has pending
+    frame_idle: list[bool] = field(default_factory=list)
+    hello: bool = False  # INFO_HELLO: the controller just (re)started
 
 
 class StatusParser:
@@ -277,10 +280,12 @@ class StatusParser:
     def __init__(self) -> None:
         self._s = new_status()
         self._pdata: list[int] = []
+        self._idle = False
 
     def reset(self) -> None:
         self._s = new_status()
         self._pdata = []
+        self._idle = False
 
     def feed(self, data: bytes, host_tx_pending: bool) -> ParseEvents:
         ev = ParseEvents()
@@ -291,6 +296,8 @@ class StatusParser:
                     ev.chunks_processed += 1
                 elif b == STATUS_END:
                     ev.frames.append(copy.deepcopy(s))
+                    ev.frame_idle.append(self._idle)
+                    self._idle = False
                     # Start the next frame; underruns/stackclear only arrive when
                     # they change, so carry them over (as the old app did).
                     nxt = new_status()
@@ -312,6 +319,7 @@ class StatusParser:
                 s["ready"] = True  # ready, but in stop mode
             elif 64 < b < 91:  # info flags [A-Z]
                 if b == INFO_IDLE_YES:
+                    self._idle = True
                     if not host_tx_pending:
                         s["ready"] = True
                 elif b == INFO_DOOR_OPEN:
@@ -363,7 +371,9 @@ class StatusParser:
                     ev.errors.append("invalid data (more than 4 bytes)")
             else:
                 # includes INFO_HELLO '~', which only appears right after reset
-                if b != INFO_HELLO:
+                if b == INFO_HELLO:
+                    ev.hello = True
+                else:
                     ev.errors.append(f"invalid marker {b}")
                 self._pdata = []
         return ev

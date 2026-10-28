@@ -104,9 +104,13 @@
   #stop, .stopbtn { background: var(--stop); } #stop:hover, .stopbtn:hover { background: var(--stop-hi); }
 
   /* tiles */
-  .tiles { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; align-content: start; }
+  /* a column, not a grid: a height-limited grid squeezes its rows (each tile clipped to half
+     its height, overlapping the next) instead of scrolling */
+  .tiles { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+  .tiles > * { flex: none; }
   .wrap { position: relative; border-radius: 12px; overflow: hidden; }
   .wrap.lifting .del { visibility: hidden; }  /* dragging: don't show red through the faded tile */
+  .wrap:not(:has(> .tile[style*="translateX"])) .del { visibility: hidden; }  /* no red at the corners until swiped */
   .wrap .del { position: absolute; right: 0; top: 0; bottom: 0; width: 110px; background: var(--stop); border-radius: 0; font-weight: 800; }
   .tile { position: relative; display: flex; gap: 12px; align-items: center; padding: 8px 12px; background: var(--tile);
           border-radius: 12px; touch-action: pan-y; user-select: none; transition: transform .18s ease; }
@@ -269,6 +273,7 @@
           <div class="switches" id="switches" aria-label="Limit switches"></div>
           <span class="bedinfo" id="bedinfo"></span>
           <button class="small" id="initbed" title="Measure the bed between the limit switches">Initialize bed</button>
+          <button class="small" id="resetlaser" title="Restart the laser's controller board">Reset laser</button>
         </div>
         <div class="hint">Press a switch by hand: its light should come on. If it doesn't, the laser can't stop there.</div>
       </div>
@@ -427,7 +432,8 @@ const STOP_SHORT = {
   z1: "Limit hit: Z1", z2: "Limit hit: Z2",
 };
 const ACTIVITY = { home: "Homing", calibrate: "Initializing bed", trace: "Tracing boundary",
-                   firmware: "Updating firmware", recover: "Recovering from limit" };
+                   firmware: "Updating firmware", recover: "Recovering from limit",
+                   reset: "Restarting controller" };
 
 function limitLabels(s, keys) {
   const byKey = Object.fromEntries((s.limit_switches || []).map(w => [w.key, w.label]));
@@ -683,12 +689,23 @@ function wireTiles(list, kind) {
   list.querySelectorAll("[data-edit]").forEach(btn => btn.onclick = (e) => {
     e.stopPropagation(); e.currentTarget.blur(); openEditor(btn.dataset.edit);
   });
-  list.querySelectorAll("[data-del]").forEach(btn => btn.onclick = async (e) => {
-    e.stopPropagation();
-    const id = btn.dataset.del;
-    openTile = null;
-    const body = await post("/api/delete/" + encodeURIComponent(id));
-    if (body && body.ok) { queueKey = ""; archiveKey = ""; if (body.state) render(body.state); loadArchive(); }
+  // Delete acts on press-and-release over the button, not on "click": on the touch screen
+  // Chrome sometimes drops the click for a tap right after the swipe that revealed the button.
+  list.querySelectorAll("[data-del]").forEach(btn => {
+    let down = null;
+    btn.addEventListener("pointerdown", (e) => { e.stopPropagation(); down = e.pointerId; });
+    btn.addEventListener("pointerleave", () => { down = null; });
+    btn.addEventListener("pointercancel", () => { down = null; });
+    btn.addEventListener("pointerup", async (e) => {
+      if (down !== e.pointerId || btn.disabled) return;
+      down = null;
+      btn.disabled = true;
+      btn.textContent = "Deleting…";
+      openTile = null;
+      const body = await post("/api/delete/" + encodeURIComponent(btn.dataset.del));
+      if (body && body.ok) { queueKey = ""; archiveKey = ""; if (body.state) render(body.state); loadArchive(); }
+      else { btn.disabled = false; btn.textContent = "Delete"; }
+    });
   });
   list.querySelectorAll(".tile").forEach(tile => {
     tile.addEventListener("pointerdown", (e) => {
@@ -896,6 +913,9 @@ function renderMove(s) {
   const ib = document.getElementById("initbed");
   ib.disabled = !ok || !!s.activity;
   ib.textContent = s.activity === "calibrate" ? "Initializing…" : "Initialize bed";
+  const rl = document.getElementById("resetlaser");
+  rl.disabled = ["calibrate", "firmware", "reset"].includes(s.activity);
+  rl.textContent = s.activity === "reset" ? "Restarting…" : "Reset laser";
 }
 
 let fwOptionsKey = "";
@@ -990,15 +1010,24 @@ window.addEventListener("keydown", (e) => {
 });
 
 // ---- polling + buttons ------------------------------------------------------------------
+// One request at a time, given up after a few seconds: a busy agent must not pile up requests.
+let polling = false;
 async function poll() {
+  if (polling) return;
+  polling = true;
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 4000);
   try {
-    const r = await fetch("/api/state", { cache: "no-store" });
+    const r = await fetch("/api/state", { cache: "no-store", signal: ctl.signal });
     render(await r.json());
   } catch (e) {
     const pill = document.getElementById("machine");
-    pill.textContent = "Agent offline"; pill.className = "pill bad";
+    pill.textContent = e.name === "AbortError" ? "Agent not answering" : "Agent offline"; pill.className = "pill bad";
     const panel = document.getElementById("statuspanel");
     if (!panel.hidden) panel.innerHTML = sensor("Agent", "Offline: it restarts by itself within a few seconds", "bad", true);
+  } finally {
+    clearTimeout(timer);
+    polling = false;
   }
 }
 
@@ -1015,6 +1044,12 @@ bind("stop2", () => post("/api/stop"));
 bind("home", () => post("/api/home"));
 bind("recover", () => post("/api/recover"));
 bind("fwflash", flashFirmware);
+bind("resetlaser", async () => {
+  if (await confirmBox("Restart the laser's controller board? Use this when the laser stopped answering, " +
+                       "froze mid-cut or keeps showing a serial transmission error. A cut in progress stops, " +
+                       "and you'll need to press Home afterwards.", "Reset laser"))
+    post("/api/reset-controller");
+});
 bind("initbed", async () => {
   if (await confirmBox("The head will travel to the far ends of the bed (laser off) to find the right X2 " +
                        "and front Y2 switches. Clear the bed. Press STOP at any time to abort.", "Initialize bed"))

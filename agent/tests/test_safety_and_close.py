@@ -159,3 +159,51 @@ def test_all_bat_files_are_crlf() -> None:
     for f in SCRIPTS.glob("*.bat"):
         raw = f.read_bytes()
         assert raw.count(b"\n") == raw.count(b"\r\n"), f.name
+
+
+# ------------------------------------------------------------------ controller faults / reset
+
+def test_controller_restart_mid_job_fails_it_with_the_reason(rigs) -> None:  # type: ignore[no-untyped-def]
+    from greenhill_agent.driveboard import protocol as p
+
+    r = rigs()
+    r.queue(cut_job(SQUARE))
+    r.agent.load("job.json")
+    r.sim.hold = True
+    r.agent.start()
+    r.sim.out.append(p.INFO_HELLO)  # the Arduino rebooted on its own
+    r.wait(lambda: r.agent.snapshot()["run_state"] == "idle")
+    msg = r.agent.snapshot()["message"]
+    assert msg.startswith("Lost connection to the machine: the controller restarted"), msg
+
+
+def test_reset_laser_restarts_the_board_and_fails_a_running_job(rigs) -> None:  # type: ignore[no-untyped-def]
+    r = rigs()
+    r.machine._reset_on_connect = True  # as on the laser PC: opening the port pulses DTR
+    r.queue(cut_job(SQUARE))
+    r.agent.load("job.json")
+    r.sim.hold = True
+    r.agent.start()
+    res = r.client.post("/api/reset-controller", headers=HDR)
+    assert res.status_code == 200
+    snap = res.json()["state"]
+    assert snap["run_state"] == "idle" and snap["activity"] == "reset"
+    assert any((r.folder / "failed").iterdir())  # the interrupted job failed
+    again = r.client.post("/api/reset-controller", headers=HDR)
+    assert again.status_code == 409 and "restarting" in again.json()["error"]
+    r.wait(lambda: r.agent._activity is None, timeout=15)
+    assert r.machine.status().connected
+    assert not r.sim.hold  # the simulated board really restarted
+    snap = r.agent.snapshot()
+    assert "restarted" in snap["message"] and not snap["homed"]
+
+
+def test_reset_needs_the_kiosk_header(rigs) -> None:  # type: ignore[no-untyped-def]
+    r = rigs()
+    assert r.client.post("/api/reset-controller").status_code == 403
+    assert r.agent._activity is None
+
+
+def test_page_has_a_reset_laser_button(rigs) -> None:  # type: ignore[no-untyped-def]
+    page = rigs().client.get("/").text
+    assert 'id="resetlaser"' in page and "/api/reset-controller" in page

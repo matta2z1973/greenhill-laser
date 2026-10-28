@@ -86,6 +86,9 @@ class MachineStatus:
 class Machine(ABC):
     """A laser controller that can execute a compiled op list."""
 
+    # why the connection last dropped (for the failed job's message), if the driver knows
+    last_disconnect: str | None = None
+
     @abstractmethod
     def connect(self) -> None:
         """Open the connection; raises on failure."""

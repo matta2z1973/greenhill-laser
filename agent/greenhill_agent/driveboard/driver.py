@@ -39,6 +39,13 @@ POLL_INTERVAL = 0.004  # seconds between loop iterations (same as the old app)
 # so a single ready frame is not proof the firmware has run everything.
 READY_FRAMES_TO_FINISH = 2
 
+# Faults seen on the laser PC (a controller that resets or goes quiet, lost bytes on a noisy
+# USB line) used to leave a cut hanging with the kiosk showing "Running". Each now ends in a
+# disconnect with a reason, so the job fails with a message and the agent reconnects.
+SILENCE_TIMEOUT = 5.0  # s without a byte from the controller (status is asked every 0.5 s)
+WRITE_TIMEOUTS_TO_DISCONNECT = 3  # consecutive serial write timeouts (4 s each)
+STALL_RESYNC_S = 1.0  # controller idle this long while we think its buffer is full: lost acks
+
 # Limit back-off ("move off a pressed switch in place"). Today's firmware (VERSION 1807,
 # reported as "18.07") stops on ANY pressed limit whatever the direction (stepper.c, the
 # limit check in the step interrupt), so only the homing cycle can get off a switch. The
@@ -68,9 +75,16 @@ class DriveboardMachine(Machine):
         appver: str = "",
         status_interval: float = STATUS_INTERVAL,
         limit_backoff: bool | None = None,
+        silence_timeout: float = SILENCE_TIMEOUT,
     ) -> None:
         self._factory = transport_factory
         self._status_interval = status_interval
+        self._silence_timeout = silence_timeout
+        self._last_rx = 0.0
+        self._write_timeouts = 0
+        self._stall_since: float | None = None
+        # why the last connection ended (shown in the failed job's message); None if closed normally
+        self.last_disconnect: str | None = None
         # None: decide from the firmware version (BACKOFF_MIN_FIRMWARE); True/False: force
         self._limit_backoff = limit_backoff
         self._backoff_keys: list[str] = []
@@ -139,6 +153,11 @@ class DriveboardMachine(Machine):
         log.info("connected on %s (controller says hello)", getattr(dev, "port", "?"))
         with self.lock:
             self.device = dev
+            self._last_rx = self._clock()
+            self._write_timeouts = 0
+            self._stall_since = None
+            self.last_disconnect = None
+            self.firmbuf_used = 0
             self._status = p.new_status(self._appver)
             self._status["serial"] = True
             self._parser.reset()
@@ -175,6 +194,7 @@ class DriveboardMachine(Machine):
 
     def _disconnected(self, why: str) -> None:
         log.error("disconnected from %s: %s", getattr(self.device, "port", "?"), why)
+        self.last_disconnect = why
         self._logged_stops, self._logged_fw = set(), None
         self._stop_thread = True
         self._status["serial"] = False
@@ -196,11 +216,22 @@ class DriveboardMachine(Machine):
                 return
             try:
                 self._serial_read()
-                self._serial_write()
+                if self.device is not None:
+                    self._serial_write()
             except (OSError, ValueError) as e:
                 self._disconnected(str(e))
                 return
+            except Exception as e:  # a bug must not leave a "connected" machine that never updates
+                log.exception("serial loop error")
+                self._disconnected(f"internal error in the serial loop: {e}")
+                return
+            if self.device is None:
+                return
             now = self._clock()
+            if now - self._last_rx > self._silence_timeout:
+                self._disconnected(f"no reply from the controller for {now - self._last_rx:.0f} s "
+                                   "(it may have frozen or lost power, or the USB cable is loose)")
+                return
             if now - self._last_status_request > self._status_interval:
                 self.request_status = 2 if self._status["ready"] else 1
                 self._last_status_request = now
@@ -210,7 +241,14 @@ class DriveboardMachine(Machine):
         data = self.device.read(RX_CHUNK_SIZE)
         if not data:
             return
+        self._last_rx = self._clock()
         ev = self._parser.feed(data, host_tx_pending=bool(self.tx_buffer))
+        if ev.hello:
+            # '~' is only sent at boot: the Arduino reset under us (power dip, electrical
+            # noise, a loose USB cable). Its buffers and position are gone; start over.
+            self._disconnected("the controller restarted by itself (power dip, electrical noise "
+                               "or a loose USB cable?)")
+            return
         for err in ev.errors:
             log.error("firmware stream: %s", err)
         self.firmbuf_used -= TX_CHUNK_SIZE * ev.chunks_processed
@@ -218,8 +256,28 @@ class DriveboardMachine(Machine):
             log.error("firmware buffer tracking too low")
         if ev.stop_markers:
             self._on_stop_markers(ev.stop_markers)
-        for frame in ev.frames:
+        for frame, idle in zip(ev.frames, ev.frame_idle):
             self._on_frame(frame)
+            self._check_stall(idle)
+
+    def _check_stall(self, fw_idle: bool) -> None:
+        """Each lost "chunk processed" byte (line noise) makes us count 16 bytes as still in
+        the firmware's buffer, for good; enough of them and sending stops while the firmware
+        sits idle. If it stays idle (empty buffer, no moves) while we hold back, resync."""
+        pending = bool(self.tx_buffer) and self.tx_pos < len(self.tx_buffer)
+        blocked = FIRMBUF_SIZE - self.firmbuf_used <= TX_CHUNK_SIZE
+        if not (fw_idle and pending and blocked and not self._paused):
+            self._stall_since = None
+            return
+        now = self._clock()
+        if self._stall_since is None:
+            self._stall_since = now
+        elif now - self._stall_since >= STALL_RESYNC_S:
+            log.warning("controller idle while %d bytes are counted in its buffer: "
+                        "acknowledgements were lost (electrical noise?); resyncing",
+                        self.firmbuf_used)
+            self.firmbuf_used = 0
+            self._stall_since = None
 
     def _on_stop_markers(self, markers: list[int]) -> None:
         quiet = {p.ERROR_SERIAL_STOP_REQUEST} | {
@@ -326,7 +384,11 @@ class DriveboardMachine(Machine):
                     sent = self.device.write(p.double_bytes(chunk))
                 except TransportTimeout:
                     log.error("serial write timeout")
+                    if self._write_timed_out():
+                        return
                     sent = -1
+                else:
+                    self._write_timeouts = 0
                 if sent == len(chunk) * 2:
                     self.firmbuf_used += len(chunk)
                     if self.firmbuf_used > FIRMBUF_SIZE:
@@ -345,11 +407,23 @@ class DriveboardMachine(Machine):
                 self._ready_streak = 0
 
     def _send_char(self, char: int) -> None:
-        assert self.device is not None
+        if self.device is None:
+            return
         try:
             self.device.write(bytes((char, char)))  # by protocol send twice
         except TransportTimeout:
             log.error("serial write timeout (control char)")
+            self._write_timed_out()
+        else:
+            self._write_timeouts = 0
+
+    def _write_timed_out(self) -> bool:
+        """Count a write timeout; after a few in a row the USB link is treated as gone."""
+        self._write_timeouts += 1
+        if self._write_timeouts < WRITE_TIMEOUTS_TO_DISCONNECT:
+            return False
+        self._disconnected("USB writes to the controller keep timing out")
+        return True
 
     # ------------------------------------------------------------------ Machine API
 

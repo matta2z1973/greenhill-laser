@@ -211,3 +211,69 @@ def test_threaded_loop_runs_a_job() -> None:
     finally:
         m.close()
     assert not m.status().connected
+
+
+# ---- hardware faults: each ends the connection with a reason instead of hanging ----------
+
+
+def test_silent_controller_disconnects() -> None:
+    m, sim, clock = make()
+    run(m, clock, 3)
+    sim.read = lambda size: b""  # type: ignore[method-assign]  # frozen MCU, USB still up
+    run(m, clock, 70, dt=0.1)
+    assert not m.status().connected
+    assert m.last_disconnect is not None and "no reply" in m.last_disconnect
+
+
+def test_controller_restart_is_detected() -> None:
+    m, sim, clock = make()
+    run(m, clock, 3)
+    m.run(square())
+    sim.out.append(p.INFO_HELLO)  # the Arduino rebooted under us (brown-out, noise)
+    run(m, clock, 2)
+    assert not m.status().connected
+    assert m.last_disconnect is not None and "restarted" in m.last_disconnect
+
+
+def test_lost_acknowledgements_are_resynced() -> None:
+    """Every "chunk processed" byte lost on a noisy line used to shrink the send window for
+    good, until sending stopped mid-job with the controller idle."""
+    m, sim, clock = make()
+    run(m, clock, 3)
+    read = sim.read
+    sim.read = lambda size: bytes(b for b in read(size) if b != p.CMD_CHUNK_PROCESSED)  # type: ignore[method-assign]
+    big = [ops.Move(x * 0.5, 1.0) for x in range(400)]  # ~4000 bytes, far more than the window
+    m.run(big)
+    run(m, clock, 4000, dt=0.01)
+    assert sim.stop_code is None, "resync must never overflow the firmware buffer"
+    assert m.job_finished() and m.status().connected
+    assert sum(1 for e in sim.state.executed if e[0] == "line") == 400
+
+
+def test_repeated_write_timeouts_disconnect() -> None:
+    from greenhill_agent.transport import TransportTimeout
+
+    m, sim, clock = make()
+    run(m, clock, 3)
+
+    def stuck(data: bytes) -> int:
+        raise TransportTimeout("write timeout")
+
+    sim.write = stuck  # type: ignore[method-assign]
+    m.run(square())
+    run(m, clock, 10)
+    assert not m.status().connected
+    assert m.last_disconnect is not None and "timing out" in m.last_disconnect
+
+
+def test_unexpected_error_in_the_loop_disconnects() -> None:
+    m, sim, clock = make()
+    run(m, clock, 3)
+
+    def bug(size: int) -> bytes:
+        raise RuntimeError("boom")
+
+    sim.read = bug  # type: ignore[method-assign]
+    m.poll()
+    assert not m.status().connected
+    assert m.last_disconnect is not None and "boom" in m.last_disconnect

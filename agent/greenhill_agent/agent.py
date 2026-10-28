@@ -158,6 +158,8 @@ class Agent:
         self._stop_event = threading.Event()
         self._last_progress_report = 0.0
         self._last_reconnect = float("-inf")
+        # held by whoever opens/closes the port outside self.lock (reconnect, reset, firmware)
+        self._connect_lock = threading.Lock()
         self._head_target: tuple[float, float] | None = None  # last jog/move sent, while moving
         self._requeue_pending = False  # a stopped job went back: refresh the queue soon
 
@@ -189,7 +191,13 @@ class Agent:
             self._stop_event.wait(0.2)
 
     def tick(self) -> None:
-        """Watch the running job and head moves, handle limit hits, reconnect the machine."""
+        """Watch the running job and head moves, handle limit hits, reconnect the machine.
+
+        The slow parts (opening the port resets the board and waits for it; web calls can
+        take seconds on a bad network) run after the lock is released, so the kiosk, and its
+        Stop button, never wait on them."""
+        reconnect = False
+        report: Callable[[], None] | None = None
         with self.lock:
             st = self.machine.status()
             if st.connected != self._was_connected:
@@ -201,14 +209,17 @@ class Agent:
                     self._activity = None
             # the bed-init and firmware threads handle the machine themselves (a firmware
             # update has the port closed on purpose: never reconnect under avrdude)
-            own_thread = self._activity in ("calibrate", "firmware")
-            if not st.connected and self.state.run_state == "idle" and not own_thread:
-                self._try_reconnect()
+            own_thread = self._activity in ("calibrate", "firmware", "reset")
+            reconnect = not st.connected and self.state.run_state == "idle" and not own_thread
             if self.state.run_state in ("running", "paused"):
-                self._watch_running(st)
+                report = self._watch_running(st)
             elif not own_thread:
                 self._watch_activity(st)
                 self._watch_limits(st)
+        if reconnect:
+            self._try_reconnect()
+        if report is not None:
+            report()
 
     def _say(self, msg: str, kind: str = "info") -> None:
         self.state.message = msg
@@ -282,22 +293,32 @@ class Agent:
         self._say(f"Hit {self._recover_names}. Clearing the stop and {how}...", "warning")
 
     def _try_reconnect(self) -> None:
+        """Called without self.lock. _connect_lock keeps it off a reset or firmware update
+        that has the port."""
         now = self._clock()
         if now - self._last_reconnect < 5.0:
             return
         self._last_reconnect = now
+        if not self._connect_lock.acquire(blocking=False):
+            return
         try:
+            if self._activity in ("firmware", "reset") or self.machine.status().connected:
+                return
             self.machine.connect()
             log.info("machine connected")
         except Exception as e:
             log.debug("machine connect failed: %s", e)
+        finally:
+            self._connect_lock.release()
 
-    def _watch_running(self, st) -> None:
+    def _watch_running(self, st) -> Callable[[], None] | None:
+        """Returns the once-a-second web check/progress report, to run after the lock."""
         loaded = self.state.loaded
         assert loaded is not None
         if not st.connected:
-            self._finish_failed("Lost connection to the machine")
-            return
+            why = self.machine.last_disconnect
+            self._finish_failed("Lost connection to the machine" + (f": {why}" if why else ""))
+            return None
         if self.machine.job_finished():
             limits = st.stops & LIMIT_STOP_KEYS
             if limits:
@@ -313,19 +334,31 @@ class Agent:
                 self._quietly(self.source.mark_done, loaded.id)
                 self.state = AgentState(message=f'Finished "{job_name}"',
                                         failed_loads=self.state.failed_loads)
-            return
+            return None
         now = self._clock()
         if now - self._last_progress_report >= 1.0:
             self._last_progress_report = now
-            flags = self._remote_flags(loaded.id)
-            if flags.canceled:  # deleted or canceled from the web while cutting
-                self.machine.stop()
-                self._finish_failed("Canceled from the web app")
-                return
-            if flags.stop_requested:
-                self._finish_stopped("Stopped from the web app", st.progress)
-                return
-            self._quietly(self.source.report_progress, loaded.id, self.state.run_state, st.progress)
+            job_id, run_state, progress = loaded.id, self.state.run_state, st.progress
+            return lambda: self._report_running(job_id, run_state, progress)
+        return None
+
+    def _report_running(self, job_id: str, run_state: str, progress: float) -> None:
+        """Web check + progress for the running job, without self.lock held. The job may have
+        ended meanwhile (Stop on the kiosk): then the flags are ignored, and the progress
+        update can't touch it (it only changes loaded/running/paused jobs)."""
+        flags = self._remote_flags(job_id)
+        if flags.canceled or flags.stop_requested:
+            with self.lock:
+                loaded = self.state.loaded
+                if loaded is None or loaded.id != job_id or self.state.run_state not in ("running", "paused"):
+                    return
+                if flags.canceled:  # deleted or canceled from the web while cutting
+                    self.machine.stop()
+                    self._finish_failed("Canceled from the web app")
+                else:
+                    self._finish_stopped("Stopped from the web app", progress)
+            return
+        self._quietly(self.source.report_progress, job_id, run_state, progress)
 
     def _quietly(self, fn: Callable[..., Any], *args: Any) -> Any:
         """Queue updates are best effort: a network hiccup must never wedge the machine."""
@@ -789,6 +822,7 @@ class Agent:
     def _activity_blockers(self) -> list[str]:
         return {"calibrate": ["Bed initialization is running"],
                 "firmware": ["A firmware update is running"],
+                "reset": ["The laser controller is restarting"],
                 "home": ["The head is homing"],
                 "recover": ["The head is getting off a limit switch"],
                 "trace": ["The head is tracing the job's outline"]}.get(self._activity or "", [])
@@ -1140,6 +1174,55 @@ class Agent:
                                              " Too many wrong PINs; wait a few minutes."))
         self._pin_failures.clear()
 
+    # ------------------------------------------------------------------ reset the controller
+
+    def reset_controller(self) -> None:
+        """Kiosk "Reset laser": restart the Driveboard's Arduino (the USB DTR line, the same
+        reset the port gets on every connect) and reconnect. For a controller that stopped
+        answering or keeps reporting a serial transmission error. A running job is stopped
+        and fails; the head position is lost, so Home after."""
+        with self.lock:
+            if self._activity in ("calibrate", "firmware", "reset"):
+                raise AgentError(self._activity_blockers()[0])
+            if self.state.run_state in ("running", "paused"):
+                try:
+                    self.machine.stop()
+                except Exception as e:  # it's being reset because it isn't answering
+                    log.warning("stop before reset failed: %s", e)
+                self._finish_failed("Stopped because the laser was reset from the kiosk. Check "
+                                    "the material before running it again.")
+            log.warning("kiosk: resetting the laser controller")
+            self._activity = "reset"
+            self._homed = False
+            self._say("Restarting the laser controller...", "warning")
+            threading.Thread(target=self._reset_main, name="reset", daemon=True).start()
+
+    def _reset_main(self) -> None:
+        error: Exception | None = None
+        with self._connect_lock:
+            try:
+                self.machine.close()
+            except Exception as e:  # a dead port is fine: connect opens it fresh
+                log.warning("closing the port before the reset: %s", e)
+            for attempt in range(3):
+                try:
+                    self.machine.connect()  # pulses DTR: the Arduino restarts
+                    error = None
+                    break
+                except Exception as e:
+                    error = e
+                    log.warning("reset: connect attempt %d failed: %s", attempt + 1, e)
+                    time.sleep(1.0)
+        with self.lock:
+            self._activity = None
+            self._homed = False
+            if error is None:
+                log.info("laser controller reset and reconnected")
+                self._say("The laser controller restarted. Press Home before cutting.", "warning")
+            else:
+                self._say(f"The laser controller didn't come back after the reset ({error}). Check "
+                          "the laser is switched on and its USB cable is plugged in.", "error")
+
     def flash_firmware(self, version: str, pin: str) -> None:
         """Teacher-only: flash a shipped firmware version, then reconnect and verify it.
 
@@ -1173,6 +1256,10 @@ class Agent:
             del self._fw_log[:-400]
 
     def _flash_main(self, cmd: list[str], version: str) -> None:
+        with self._connect_lock:  # no automatic reconnect while avrdude has the port
+            self._flash_port(cmd, version)
+
+    def _flash_port(self, cmd: list[str], version: str) -> None:
         self._fw_line("Releasing the serial port...")
         try:
             self.machine.close()
