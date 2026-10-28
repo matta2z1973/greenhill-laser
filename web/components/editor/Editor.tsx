@@ -8,6 +8,7 @@ import { Icon } from "../ui/Icon";
 import type { DuplicateJob } from "@/lib/queue";
 import { importFiles, type DuplicateChoice } from "./actions";
 import { ArrangePanel } from "./ArrangePanel";
+import { CanvasMenu } from "./CanvasMenu";
 import { CanvasStage } from "./canvas/CanvasStage";
 import { DuplicateJobDialog } from "./DuplicateJobDialog";
 import { EmptyState } from "./EmptyState";
@@ -115,6 +116,7 @@ export default function Editor({ mode = "design" }: { mode?: "design" | "job" })
           void importFiles(files);
         }}
       />
+      <CanvasMenu />
       <Toasts />
       <ErrorsDialog errors={errors} onClose={() => setErrors([])} />
       <OpenDialog open={openDialog} onClose={() => setOpenDialog(false)} />

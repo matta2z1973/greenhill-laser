@@ -13,7 +13,7 @@ import { BUILTIN_MATERIALS, DEFAULT_MATERIAL_ID, getMaterial, type Material } fr
 import { colorName } from "../import/color";
 import { applyMaterial, colorsIn, moveRow, recolor, sortByRank, syncOperations, unusedColor, withOperation } from "../operations";
 import { emptyScene, newId, type OperationRow, type OperationType, type Scene, type SceneObject } from "../scene";
-import { cloneWithNewIds, groupObjects, levelOf, replaceLevel, toLocal, ungroupObjects, worldView } from "../sceneTree";
+import { cloneWithNewIds, groupObjects, levelOf, replaceLevel, restack, toLocal, ungroupObjects, worldView, type Restack } from "../sceneTree";
 
 const HISTORY_LIMIT = 100;
 /** Edits with the same key within this window merge into one undo step (e.g. typing "1200"). */
@@ -53,6 +53,8 @@ interface EditorState {
   duplicateSelected(): void;
   groupSelected(): void;
   ungroupSelected(): void;
+  /** Bring to front / forward, send backward / to back, within the current level. */
+  restackSelected(where: Restack): void;
   enterGroup(id: string): void;
   exitGroup(): void;
   setRow(id: string, patch: Partial<Pick<OperationRow, "speed" | "power" | "passes" | "pxsize" | "direction" | "bidirectional" | "photo">>, field: string): void;
@@ -224,6 +226,14 @@ export const useEditor = create<EditorState>()((set, get) => {
       });
       if (changed) set({ selection: newIds });
       else get().toast("info", "That's already a single shape — there's nothing to ungroup.");
+    },
+
+    restackSelected(where) {
+      const { selection } = get();
+      if (!selection.length) return;
+      const { children } = currentLevel(get());
+      if (restack(children, selection, where) === children) return;
+      editLevel((ch) => restack(ch, selection, where));
     },
 
     enterGroup(id) {

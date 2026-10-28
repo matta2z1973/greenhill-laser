@@ -2,7 +2,7 @@
  * Owns the Fabric canvas: viewport (zoom/pan/fit), mirroring the scene into Fabric objects,
  * and turning Fabric interactions back into store commits.
  */
-import { ActiveSelection, Canvas, Point, type FabricObject } from "fabric";
+import { ActiveSelection, Point, type FabricObject } from "fabric";
 import { useEffect, type RefObject } from "react";
 import { matricesEqual, multiply, type Mat, type Pt } from "@/lib/geometry";
 import { currentLevel, useEditor } from "@/lib/editor/store";
@@ -11,6 +11,7 @@ import { screenToBed, useView } from "@/lib/editor/viewStore";
 import { useBed } from "@/lib/editor/bedStore";
 import { isOffBed } from "@/lib/scene";
 import { DesignObject } from "./DesignObject";
+import { StageCanvas } from "./StageCanvas";
 
 const MIN_ZOOM = 0.15; // px per mm
 const MAX_ZOOM = 80;
@@ -26,7 +27,7 @@ export function useFabricStage(hostRef: RefObject<HTMLDivElement | null>, elRef:
     // Measured bed when the kiosk has one; read live so a late-arriving measurement applies.
     const bed = () => ({ bedWidth: useBed.getState().bed.width, bedHeight: useBed.getState().bed.height });
 
-    const canvas = new Canvas(el, {
+    const canvas = new StageCanvas(el, {
       preserveObjectStacking: true,
       uniformScaling: true, // corner handles keep proportions; Shift frees them
       uniScaleKey: "shiftKey",
@@ -178,8 +179,19 @@ export function useFabricStage(hostRef: RefObject<HTMLDivElement | null>, elRef:
 
     // ---- panning: Ctrl/⌘+drag, Space+drag, middle-button drag, or the hand tool ----------
     // (The wheel stays zoom: laptop pinch-to-zoom arrives as Ctrl+wheel, so Ctrl goes on drag.)
+    // A Ctrl/⌘+click that doesn't move adds the design under the pointer to the selection, or
+    // takes it out (like Shift+click).
     let spaceHeld = false;
     let panFrom: { x: number; y: number } | null = null;
+    let ctrlClick: { x: number; y: number } | null = null;
+    const toggleAt = (e: MouseEvent) => {
+      const s = useEditor.getState();
+      if (s.preview) return;
+      const p = canvas.getScenePoint(e);
+      const hit = canvas.designAt([p.x, p.y]);
+      if (!hit) return;
+      s.setSelection(s.selection.includes(hit.gid) ? s.selection.filter((id) => id !== hit.gid) : [...s.selection, hit.gid]);
+    };
     const panIdle = () => spaceHeld || useView.getState().panMode;
     const onPointerDown = (e: PointerEvent) => {
       const leftPan = e.button === 0 && (panIdle() || e.ctrlKey || e.metaKey);
@@ -188,19 +200,30 @@ export function useFabricStage(hostRef: RefObject<HTMLDivElement | null>, elRef:
       e.preventDefault();
       e.stopPropagation();
       panFrom = { x: e.clientX, y: e.clientY };
+      ctrlClick = leftPan && !panIdle() ? { x: e.clientX, y: e.clientY } : null;
       host.style.cursor = "grabbing";
     };
     const onPointerMove = (e: PointerEvent) => {
       if (!panFrom) return;
+      if (ctrlClick && Math.hypot(e.clientX - ctrlClick.x, e.clientY - ctrlClick.y) > 4) ctrlClick = null;
       canvas.relativePan(new Point(e.clientX - panFrom.x, e.clientY - panFrom.y));
       panFrom = { x: e.clientX, y: e.clientY };
       publishView();
     };
     const idleCursor = () => (panIdle() ? "grab" : "");
-    const onPointerUp = () => {
+    const onPointerUp = (e: PointerEvent) => {
       if (!panFrom) return;
       panFrom = null;
+      if (ctrlClick) toggleAt(e);
+      ctrlClick = null;
       host.style.cursor = idleCursor();
+    };
+    // Fabric never saw the press: keep the release from it too, or it would treat it as a click
+    // and select whatever is under the pointer.
+    const onHostPointerUp = (e: PointerEvent) => {
+      if (!panFrom) return;
+      e.stopPropagation();
+      onPointerUp(e);
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.code === "Space" && !isTyping(e.target)) {
@@ -216,9 +239,18 @@ export function useFabricStage(hostRef: RefObject<HTMLDivElement | null>, elRef:
       canvas.selection = !panIdle();
       if (!panFrom) host.style.cursor = idleCursor();
     };
-    // Ctrl+click is a right-click on macOS: don't let the menu interrupt a pan.
+    // Right-click: our menu (group, stacking order, …) for the design under the pointer. Fabric
+    // stops the browser's own menu (and the event) itself. Ctrl+click is a right-click on
+    // macOS: that one stays a pan / add-to-selection.
     const onContextMenu = (e: MouseEvent) => {
-      if (e.ctrlKey) e.preventDefault();
+      const s = useEditor.getState();
+      if (e.ctrlKey || s.preview) return;
+      const p = canvas.getScenePoint(e);
+      const hit = canvas.designAt([p.x, p.y]);
+      const active = canvas.getActiveObject();
+      if (hit && !s.selection.includes(hit.gid)) s.setSelection([hit.gid]);
+      else if (!hit && !(active && active.containsPoint(p))) s.setSelection([]);
+      useView.getState().setMenu({ x: e.clientX, y: e.clientY });
     };
     const unsubPan = useView.subscribe((s, prev) => {
       if (s.panMode === prev.panMode) return;
@@ -228,7 +260,8 @@ export function useFabricStage(hostRef: RefObject<HTMLDivElement | null>, elRef:
       if (!panFrom) host.style.cursor = idleCursor();
     });
     host.addEventListener("pointerdown", onPointerDown, true);
-    host.addEventListener("contextmenu", onContextMenu);
+    host.addEventListener("pointerup", onHostPointerUp, true);
+    canvas.on("contextmenu", ({ e }) => onContextMenu(e as MouseEvent));
     window.addEventListener("pointermove", onPointerMove);
     window.addEventListener("pointerup", onPointerUp);
     window.addEventListener("keydown", onKey);
@@ -263,7 +296,7 @@ export function useFabricStage(hostRef: RefObject<HTMLDivElement | null>, elRef:
       ro.disconnect();
       unsubPan();
       host.removeEventListener("pointerdown", onPointerDown, true);
-      host.removeEventListener("contextmenu", onContextMenu);
+      host.removeEventListener("pointerup", onHostPointerUp, true);
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", onPointerUp);
       window.removeEventListener("keydown", onKey);

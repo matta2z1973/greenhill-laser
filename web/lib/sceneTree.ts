@@ -179,3 +179,29 @@ export function ungroupObjects(children: SceneObject[], ids: string[], idGen: ()
 
 /** True if Ungroup would do something for this object. */
 export const canUngroup = (o: SceneObject) => o.kind === "group" || (o.kind === "vector" && o.shapes.flatMap(splitShape).length > 1);
+
+// ---- stacking order -------------------------------------------------------------------------
+
+export type Restack = "front" | "forward" | "backward" | "back";
+
+/**
+ * Move the selected siblings in the stacking order (later = drawn on top). Forward/backward
+ * step each selected object past one unselected neighbour. Returns `children` itself when
+ * nothing would move.
+ */
+export function restack(children: SceneObject[], ids: string[], where: Restack): SceneObject[] {
+  const sel = new Set(ids);
+  let out: SceneObject[];
+  if (where === "front") out = [...children.filter((c) => !sel.has(c.id)), ...children.filter((c) => sel.has(c.id))];
+  else if (where === "back") out = [...children.filter((c) => sel.has(c.id)), ...children.filter((c) => !sel.has(c.id))];
+  else {
+    out = [...children];
+    const swap = (i: number, j: number) => ([out[i], out[j]] = [out[j], out[i]]);
+    if (where === "forward") {
+      for (let i = out.length - 2; i >= 0; i--) if (sel.has(out[i].id) && !sel.has(out[i + 1].id)) swap(i, i + 1);
+    } else {
+      for (let i = 1; i < out.length; i++) if (sel.has(out[i].id) && !sel.has(out[i - 1].id)) swap(i, i - 1);
+    }
+  }
+  return out.every((c, i) => c === children[i]) ? children : out;
+}

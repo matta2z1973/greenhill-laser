@@ -15,7 +15,7 @@ import { prepareJob, saveCurrentDesign } from "./actions";
 const isTyping = (t: EventTarget | null) =>
   t instanceof HTMLElement && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName));
 
-/** Keyboard shortcuts: nudge, delete, duplicate, undo/redo, select all, save. */
+/** Keyboard shortcuts: nudge, delete, duplicate, group, stacking order, undo/redo, select all, save. */
 export function useShortcuts() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -42,6 +42,11 @@ export function useShortcuts() {
         e.preventDefault();
         if (e.shiftKey) s.ungroupSelected();
         else s.groupSelected();
+      } else if (mod && (e.code === "BracketRight" || e.code === "BracketLeft")) {
+        // Ctrl+] forward, Ctrl+[ backward; with Shift: to the front / back
+        e.preventDefault();
+        const up = e.code === "BracketRight";
+        s.restackSelected(e.shiftKey ? (up ? "front" : "back") : up ? "forward" : "backward");
       } else if (mod && key === "a") {
         e.preventDefault();
         s.selectAll();

@@ -5,7 +5,8 @@
  * strokes hairline, and lets one Fabric object stand for a whole group.
  */
 import { FabricObject, InteractiveFabricObject, util, type TMat2D } from "fabric";
-import { IDENTITY, multiply, translate, type Mat } from "@/lib/geometry";
+import { IDENTITY, multiply, translate, type Mat, type Pt } from "@/lib/geometry";
+import { hitsObject } from "@/lib/hitTest";
 import { leaves, type LeafObject, type SceneObject, type VectorShape } from "@/lib/scene";
 
 // One friendly selection style for single objects and multi-selections alike.
@@ -93,6 +94,11 @@ export class DesignObject extends FabricObject {
   /** Current world (bed) matrix, including any multi-selection group transform. */
   sceneMatrix(): Mat {
     return multiply(this.calcTransformMatrix() as Mat, translate(-this.width / 2, -this.height / 2));
+  }
+
+  /** Is bed point `p` on this object's lines/fill/image (within `tol` mm)? */
+  hits(p: Pt, tol: number): boolean {
+    return hitsObject(this.source, this.sceneMatrix(), p, tol);
   }
 
   _render(ctx: CanvasRenderingContext2D) {

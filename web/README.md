@@ -108,14 +108,22 @@ step rows and thumbnails use. v1 scenes load unchanged (no groups). Fabric only 
 Imported files keep their structure: the first Ungroup gives the designer's groups (SVG `<g>`, DXF
 layers/blocks, PDF form groups), the next gives single shapes. Compound shapes (a letter and its
 hole; nested DXF loops of one colour) stay together; open lines become their own objects.
-Double-click a group to pick things inside it; Esc or Done leaves.
+Groups nest (group two groups into an assembly); Ungroup peels one level at a time. Double-click
+a group to pick things inside it; Esc or Done leaves.
+
+Picking goes by the drawing, not the bounding box (`lib/hitTest.ts`, `canvas/StageCanvas.ts`): a
+shape is hit on its lines (6 px) or inside its fill, so the small square inside a big outline can
+be clicked. The selected object still takes clicks anywhere in its box (to drag it), unless
+another object's line is under the pointer. Right-click opens a menu (`CanvasMenu.tsx`): group,
+ungroup, edit inside, stacking order, duplicate, select all, delete.
 
 Steps follow colours, so **Laser step** in the Arrange panel moves the selected lines to another
 step by recolouring them; "New step" picks an unused colour and copies the old step's settings.
 
-Editing: drag/handles, arrow keys (Shift ×10), Shift while rotating snaps 15°, Ctrl+Z / Ctrl+Shift+Z,
-Ctrl+D duplicate, Del delete, Ctrl+A select all, Ctrl+G group, Ctrl+Shift+G ungroup, Ctrl+S save,
-scroll to zoom, Space+drag or middle-drag to pan. Steps: drag a tile by its header (mouse or touch),
+Editing: drag/handles, Shift- or Ctrl-click to add/remove from the selection, arrow keys (Shift ×10),
+Shift while rotating snaps 15°, Ctrl+Z / Ctrl+Shift+Z, Ctrl+D duplicate, Del delete, Ctrl+A select
+all, Ctrl+G group, Ctrl+Shift+G ungroup, Ctrl+] / Ctrl+[ forward / backward (with Shift: to the
+front / back), Ctrl+S save, scroll to zoom, Space+drag, Ctrl+drag or middle-drag to pan. Steps: drag a tile by its header (mouse or touch),
 or focus it and press Alt+↑/↓; tiles collapse to a one-line summary (remembered for the session).
 
 `test/contract.test.ts` builds a job from the fixtures into `../docs/contract/editor-job.json`,

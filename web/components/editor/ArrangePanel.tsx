@@ -41,14 +41,14 @@ export function ArrangePanel() {
   // World-space copies of the selection (memoised: they are fresh objects each time).
   const objs = useMemo(() => selectedObjects({ scene, selection, focus }), [scene, selection, focus]);
   const total = scene.objects.length;
-  const { updateMatrices, duplicateSelected, deleteSelected, selectAll, groupSelected, ungroupSelected, moveSelectionToStep } = useEditor.getState();
+  const { updateMatrices, duplicateSelected, deleteSelected, selectAll, groupSelected, ungroupSelected, restackSelected, moveSelectionToStep } = useEditor.getState();
   const [lockAspect, setLockAspect] = useState(true);
 
   if (!objs.length) {
     return (
       <div className="p-4 text-sm text-stone-500">
         <h2 className="text-xs font-semibold uppercase tracking-wide">Arrange</h2>
-        <p className="mt-2">Click a design on the bed to move, rotate or resize it. Shift-click or drag a box to select several.</p>
+        <p className="mt-2">Click a design on the bed to move, rotate or resize it. Shift- or Ctrl-click, or drag a box, to select several.</p>
         {total > 0 && (
           <Button size="sm" className="mt-3" onClick={selectAll}>
             Select all
@@ -58,6 +58,7 @@ export function ArrangePanel() {
           <li><b>Arrow keys</b> nudge 1 mm (Shift: 10 mm)</li>
           <li><b>Shift</b> while rotating snaps to 15°</li>
           <li><b>Double-click</b> a group to pick things inside it</li>
+          <li><b>Right-click</b> for group, ungroup, bring to front, send to back</li>
           <li><b>Scroll</b> to zoom, <b>Space + drag</b> to pan</li>
         </ul>
       </div>
@@ -121,6 +122,24 @@ export function ArrangePanel() {
       </div>
 
       <StepPicker colors={colorsIn(objs)} rows={scene.operations} onMove={moveSelectionToStep} />
+
+      <div>
+        <h3 className="mb-1 text-[11px] font-medium uppercase tracking-wide text-stone-500">Stacking order</h3>
+        <div className="flex flex-wrap gap-1">
+          <Button size="sm" onClick={() => restackSelected("front")} title="Bring to front (Ctrl+Shift+])">
+            To front
+          </Button>
+          <Button size="sm" onClick={() => restackSelected("forward")} title="Bring forward (Ctrl+])">
+            Forward
+          </Button>
+          <Button size="sm" onClick={() => restackSelected("backward")} title="Send backward (Ctrl+[)">
+            Backward
+          </Button>
+          <Button size="sm" onClick={() => restackSelected("back")} title="Send to back (Ctrl+Shift+[)">
+            To back
+          </Button>
+        </div>
+      </div>
 
       <div className="flex flex-wrap gap-2 border-t border-stone-200 pt-4">
         {objs.length > 1 && (

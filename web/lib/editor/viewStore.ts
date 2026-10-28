@@ -19,10 +19,13 @@ interface ViewState {
   } | null;
   /** Hand tool: a left-drag anywhere pans instead of selecting or moving designs. */
   panMode: boolean;
+  /** Right-click menu position (client px), or null when closed. */
+  menu: { x: number; y: number } | null;
   setView(vpt: Mat, size: { width: number; height: number }): void;
   setCursor(p: Pt | null): void;
   setControls(c: ViewState["controls"]): void;
   setPanMode(on: boolean): void;
+  setMenu(m: ViewState["menu"]): void;
 }
 
 export const useView = create<ViewState>()((set) => ({
@@ -31,10 +34,12 @@ export const useView = create<ViewState>()((set) => ({
   cursor: null,
   controls: null,
   panMode: false,
+  menu: null,
   setView: (vpt, size) => set({ vpt, size }),
   setCursor: (cursor) => set({ cursor }),
   setControls: (controls) => set({ controls }),
   setPanMode: (panMode) => set({ panMode }),
+  setMenu: (menu) => set({ menu }),
 }));
 
 /** Screen (canvas-relative px) → bed mm. */
