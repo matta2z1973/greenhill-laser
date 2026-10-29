@@ -30,8 +30,13 @@ export const INSUNITS_MM: Record<number, number> = {
   19: 9.4607e18, 20: 3.0857e19, 21: 304.8006096, 22: 25.40005080, 23: 914.4018288, 24: 1609347.219,
 };
 
+/** Short names for the units students are likely to meet; others show as "file units". */
+export const INSUNITS_NAME: Record<number, string> = { 1: "in", 2: "ft", 4: "mm", 5: "cm", 6: "m", 10: "yd", 14: "dm" };
+
 export interface DxfImportOptions {
   tolerance?: number;
+  /** mm per drawing unit, overriding the file's $INSUNITS (the student's choice in the units box). */
+  unitMm?: number;
 }
 
 // Minimal structural types for the parts of dxf-parser's output we use.
@@ -139,7 +144,7 @@ export function parseDxf(text: string, opts: DxfImportOptions = {}): ImportedDes
   if (!dxf) throw new ImportError("This DXF file couldn't be read.");
 
   const insUnits = Number(dxf.header?.["$INSUNITS"] ?? 0);
-  const unitMm = INSUNITS_MM[insUnits] ?? 1;
+  const unitMm = opts.unitMm ?? INSUNITS_MM[insUnits] ?? 1;
   const tol = opts.tolerance ?? DEFAULT_TOLERANCE_MM;
   const layers = dxf.tables?.layer?.layers ?? {};
   const warnings = new Set<string>();
@@ -263,12 +268,9 @@ export function parseDxf(text: string, opts: DxfImportOptions = {}): ImportedDes
 
   visit(dxf.entities ?? [], toMm, "#000000", 0, null);
 
-  if (insUnits === 0) {
-    warnings.add("This DXF doesn't say what units it uses, so we assumed millimetres. Check the size and rescale if needed.");
-  }
   const shapes: VectorShape[] = [];
   const root = topLevel.map((c) => finalize(c, shapes)).filter((n) => n.children.length);
-  return { shapes, images: [], root, warnings: [...warnings] };
+  return { shapes, images: [], root, warnings: [...warnings], dxfUnits: insUnits in INSUNITS_MM ? insUnits : 0 };
 }
 
 // ---- grouping ---------------------------------------------------------------------------------

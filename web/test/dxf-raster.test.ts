@@ -28,10 +28,14 @@ describe("DXF import", () => {
     for (const [x, y] of circle.points) expect(Math.hypot(x - cx, y)).toBeCloseTo(12.7, 3);
   });
 
-  it("assumes mm (with a warning) when units are missing", () => {
-    const d = parseDxf("0\nSECTION\n2\nENTITIES\n0\nLINE\n8\n0\n10\n0\n20\n0\n11\n10\n21\n0\n0\nENDSEC\n0\nEOF\n");
+  it("reports the file's units (0 when missing, then mm) and takes an override", () => {
+    expect(design.dxfUnits).toBe(1);
+    const text = "0\nSECTION\n2\nENTITIES\n0\nLINE\n8\n0\n10\n0\n20\n0\n11\n10\n21\n0\n0\nENDSEC\n0\nEOF\n";
+    const d = parseDxf(text);
+    expect(d.dxfUnits).toBe(0);
     expect(d.shapes[0].paths[0].points).toEqual([[0, 0], [10, 0]]);
-    expect(d.warnings.join(" ")).toMatch(/millimetres/);
+    expect(d.warnings).toEqual([]); // the units box asks instead
+    expect(parseDxf(text, { unitMm: 25.4 }).shapes[0].paths[0].points).toEqual([[0, 0], [254, 0]]);
   });
 });
 

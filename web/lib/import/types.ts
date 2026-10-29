@@ -29,6 +29,8 @@ export interface ImportedDesign {
   root?: ImportNode[];
   /** Friendly, student-readable notes (e.g. "text was skipped"). */
   warnings: string[];
+  /** DXF only: the file's $INSUNITS code (0 = no units given). */
+  dxfUnits?: number;
 }
 
 /** Thrown for problems we want to show to the student verbatim. */

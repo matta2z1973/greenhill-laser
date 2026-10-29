@@ -2,6 +2,8 @@
 import type { Pt } from "@/lib/geometry";
 import { useEditor } from "@/lib/editor/store";
 import { baseName, designToObjects, ImportError, importFile, placeOnBed } from "@/lib/import";
+import { INSUNITS_MM } from "@/lib/import/dxf";
+import { useDxfUnits, type PendingDxf } from "@/lib/editor/dxfUnitsStore";
 import { buildJob, estimateJob, validateJob, type GreenhillJob } from "@/lib/job";
 import { currentBed, currentProfile } from "@/lib/editor/bedStore";
 import { findMyQueuedCopy, submitJob, type DuplicateJob } from "@/lib/queue";
@@ -21,10 +23,12 @@ const bedRect = () => ({ width: currentBed().width, height: currentBed().height 
 /**
  * Import files and place them on the bed: centred on the drop point when dropped, otherwise
  * near the top-left corner. Each extra file is offset so they don't stack exactly.
+ * Each DXF then gets the units box (its size depends on units the file may not state).
  */
 export async function importFiles(files: File[], dropAt: Pt | null = null) {
   const { toast, addObjects } = useEditor.getState();
   const added: SceneObject[] = [];
+  const dxfs: PendingDxf[] = [];
   let k = 0;
   for (const file of files) {
     try {
@@ -38,7 +42,11 @@ export async function importFiles(files: File[], dropAt: Pt | null = null) {
       const placed = placeOnBed(objs, at, bedRect(), file.name);
       added.push(...placed.objects);
       design.warnings.forEach((w) => toast("warn", w));
-      if (placed.warning) toast("warn", placed.warning);
+      if (design.dxfUnits !== undefined) {
+        const fileUnits = design.dxfUnits;
+        // The box shows the size (and "bigger than the bed") in the chosen units instead of a toast.
+        dxfs.push({ objectId: placed.objects[0].id, fileName: file.name, text: await file.text(), fileUnits, unitMm: INSUNITS_MM[fileUnits] ?? 1 });
+      } else if (placed.warning) toast("warn", placed.warning);
       k++;
     } catch (e) {
       if (!(e instanceof ImportError)) console.error(e); // unexpected: keep for debugging
@@ -46,6 +54,7 @@ export async function importFiles(files: File[], dropAt: Pt | null = null) {
     }
   }
   addObjects(added);
+  dxfs.forEach(useDxfUnits.getState().push);
 }
 
 export interface PreparedJob {
