@@ -62,6 +62,7 @@ export function CanvasMenu() {
     { label: "Group", keys: "Ctrl+G", on: s.groupSelected, disabled: n < 2 },
     { label: "Ungroup", keys: "Ctrl+Shift+G", on: s.ungroupSelected, disabled: !picked.some(canUngroup) },
     ...(single?.kind === "group" ? [{ label: "Edit inside group", keys: "Double-click", on: () => s.enterGroup(single.id) }] : []),
+    ...(single?.kind === "vector" ? [{ label: "Edit points", keys: "Double-click", on: () => useView.getState().setNodeEdit({ id: single.id, sel: null, draft: null }) }] : []),
     ...(focus.length ? [{ label: "Leave group", keys: "Esc", on: s.exitGroup }] : []),
     "sep",
     { label: "Bring to front", keys: "Ctrl+Shift+]", on: () => s.restackSelected("front"), disabled: !n },

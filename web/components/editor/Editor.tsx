@@ -14,6 +14,7 @@ import { DuplicateJobDialog } from "./DuplicateJobDialog";
 import { DxfUnitsBox } from "./DxfUnitsBox";
 import { EmptyState } from "./EmptyState";
 import { GroupBanner } from "./GroupBanner";
+import { NodeEditBanner } from "./NodeEditBanner";
 import { JobEditBanner } from "./JobEditBanner";
 import { ErrorsDialog } from "./ErrorsDialog";
 import { useDraftAndMaterials, usePreviewBuilder, useShortcuts } from "./hooks";
@@ -86,6 +87,7 @@ export default function Editor({ mode = "design" }: { mode?: "design" | "job" })
           {empty && <EmptyState onUpload={() => pickerRef.current?.click()} />}
           <StatusBar />
           {!preview && <GroupBanner />}
+          {!preview && <NodeEditBanner />}
           {!preview && <DxfUnitsBox />}
           {preview && (
             <div className="pointer-events-none absolute left-1/2 top-8 -translate-x-1/2 rounded-full bg-stone-900/80 px-4 py-1.5 text-xs font-medium text-white">

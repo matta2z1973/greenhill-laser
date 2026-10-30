@@ -2,7 +2,8 @@
 
 import { useEffect } from "react";
 import { usePreview } from "@/lib/editor/previewStore";
-import { selectedObjects, useEditor } from "@/lib/editor/store";
+import { currentLevel, selectedObjects, useEditor } from "@/lib/editor/store";
+import { deleteNode, refit } from "@/lib/editor/nodeEdit";
 import { useView } from "@/lib/editor/viewStore";
 import { nudge } from "@/lib/editor/transformOps";
 import { estimateJob } from "@/lib/job";
@@ -51,6 +52,16 @@ export function useShortcuts() {
       } else if (mod && key === "a") {
         e.preventDefault();
         s.selectAll();
+      } else if ((e.key === "Delete" || e.key === "Backspace") && useView.getState().nodeEdit) {
+        // Point editing: remove the selected point, never the whole shape by accident.
+        e.preventDefault();
+        const ne = useView.getState().nodeEdit!;
+        const obj = currentLevel(s).children.find((c) => c.id === ne.id);
+        if (ne.sel && obj?.kind === "vector") {
+          const next = deleteNode(obj, ne.sel);
+          s.replaceObject(obj.id, next.shapes.length ? refit(next) : next);
+          useView.getState().setNodeEdit(next.shapes.length ? { ...ne, sel: null, draft: null } : null);
+        }
       } else if (e.key === "Delete" || e.key === "Backspace") {
         if (s.selection.length) {
           e.preventDefault();
@@ -58,7 +69,8 @@ export function useShortcuts() {
         }
       } else if (e.key === "Escape") {
         // Drop a half-chosen tool first, then leave a group being edited, then clear the selection.
-        if (useView.getState().tool !== "select") useView.getState().setTool("select");
+        if (useView.getState().nodeEdit) useView.getState().setNodeEdit(null);
+        else if (useView.getState().tool !== "select") useView.getState().setTool("select");
         else if (s.focus.length) s.exitGroup();
         else s.setSelection([]);
       } else if (e.key.startsWith("Arrow") && s.selection.length) {

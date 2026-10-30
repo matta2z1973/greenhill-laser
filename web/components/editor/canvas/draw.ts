@@ -1,5 +1,7 @@
 /** Plain 2D-canvas drawing for the bed grid, rulers and toolpath preview. */
-import type { Mat } from "@/lib/geometry";
+import { apply, multiply, type Mat } from "@/lib/geometry";
+import { nodeList, type NodeRef } from "@/lib/editor/nodeEdit";
+import type { VectorObject } from "@/lib/scene";
 import type { Sheet } from "@/lib/scene";
 import { isVectorPass, type GreenhillJob } from "@/lib/job";
 
@@ -89,6 +91,36 @@ export function drawSheet(ctx: CanvasRenderingContext2D, vpt: Mat, sheet: Sheet,
     ctx.fillRect(x, y - 18 < 0 ? y : y - 18, Math.min(tw + 10, Math.max(w, tw + 10)), 18);
     ctx.fillStyle = "#ffffff";
     ctx.fillText(label, x + 5, (y - 18 < 0 ? y : y - 18) + 13);
+  }
+  ctx.restore();
+}
+
+/** Point editing: the object's lines in teal and a square on every point (the selected one filled). */
+export function drawNodes(ctx: CanvasRenderingContext2D, vpt: Mat, obj: VectorObject, world: Mat, sel: NodeRef | null) {
+  const m = multiply(vpt, world);
+  ctx.save();
+  ctx.strokeStyle = "#0f766e";
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  for (const s of obj.shapes) {
+    for (const p of s.paths) {
+      p.points.forEach((pt, i) => {
+        const [x, y] = apply(m, pt);
+        if (i) ctx.lineTo(x, y);
+        else ctx.moveTo(x, y);
+      });
+      if (p.closed) ctx.closePath();
+    }
+  }
+  ctx.stroke();
+  const nodes = nodeList(obj);
+  const r = nodes.length > 400 ? 2 : 3.5;
+  for (const n of nodes) {
+    const [x, y] = apply(m, n.pt);
+    const on = !!sel && sel.shape === n.shape && sel.path === n.path && sel.index === n.index;
+    ctx.fillStyle = on ? "#0f766e" : "#ffffff";
+    ctx.fillRect(x - r, y - r, 2 * r, 2 * r);
+    ctx.strokeRect(x - r + 0.5, y - r + 0.5, 2 * r - 1, 2 * r - 1);
   }
   ctx.restore();
 }

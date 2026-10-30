@@ -2,10 +2,11 @@
 
 import { useEffect, useRef } from "react";
 import { usePreview } from "@/lib/editor/previewStore";
-import { useEditor } from "@/lib/editor/store";
+import { currentLevel, useEditor } from "@/lib/editor/store";
 import { useView } from "@/lib/editor/viewStore";
 import { useBed } from "@/lib/editor/bedStore";
-import { drawGrid, drawPreview, drawRuler, drawSheet, prepCanvas } from "./draw";
+import { drawGrid, drawNodes, drawPreview, drawRuler, drawSheet, prepCanvas } from "./draw";
+import { multiply } from "@/lib/geometry";
 import { useFabricStage } from "./useFabricStage";
 
 const RULER = 22;
@@ -43,12 +44,18 @@ export function CanvasStage() {
       const overlay = overlayRef.current && prepCanvas(overlayRef.current, size.width, size.height);
       const data = usePreview.getState().data;
       if (overlay && useEditor.getState().preview && data) drawPreview(overlay, data.job, vpt, data.images);
+      const ne = useView.getState().nodeEdit;
+      if (overlay && ne) {
+        const { children, parentWorld } = currentLevel(useEditor.getState());
+        const obj = children.find((c) => c.id === ne.id);
+        if (obj?.kind === "vector") drawNodes(overlay, vpt, ne.draft ?? obj, multiply(parentWorld, obj.matrix), ne.sel);
+      }
     };
     draw();
     const unsubs = [
-      useView.subscribe((s, p) => (s.vpt !== p.vpt || s.size !== p.size || s.sheetDraft !== p.sheetDraft) && draw()),
+      useView.subscribe((s, p) => (s.vpt !== p.vpt || s.size !== p.size || s.sheetDraft !== p.sheetDraft || s.nodeEdit !== p.nodeEdit) && draw()),
       usePreview.subscribe((s, p) => s.data !== p.data && draw()),
-      useEditor.subscribe((s, p) => (s.preview !== p.preview || s.scene.sheet !== p.scene.sheet) && draw()),
+      useEditor.subscribe((s, p) => (s.preview !== p.preview || s.scene.sheet !== p.scene.sheet || (!!useView.getState().nodeEdit && s.scene !== p.scene)) && draw()),
       useBed.subscribe(() => draw()),
     ];
     return () => unsubs.forEach((u) => u());

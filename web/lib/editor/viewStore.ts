@@ -4,7 +4,8 @@
  */
 import { create } from "zustand";
 import type { Mat, Pt } from "../geometry";
-import type { Sheet } from "../scene";
+import type { Sheet, VectorObject } from "../scene";
+import type { NodeRef } from "./nodeEdit";
 
 interface ViewState {
   /** Fabric viewport transform: screen px = vpt · bed mm. */
@@ -26,6 +27,8 @@ interface ViewState {
   tool: "select" | "sheet";
   /** The outline being dragged out (bed mm), shown until the drag ends. */
   sheetDraft: Sheet | null;
+  /** Editing the points of one vector object at the current level; `draft` while a point is dragged. */
+  nodeEdit: { id: string; sel: NodeRef | null; draft: VectorObject | null } | null;
   setView(vpt: Mat, size: { width: number; height: number }): void;
   setCursor(p: Pt | null): void;
   setControls(c: ViewState["controls"]): void;
@@ -33,6 +36,7 @@ interface ViewState {
   setMenu(m: ViewState["menu"]): void;
   setTool(t: ViewState["tool"]): void;
   setSheetDraft(s: Sheet | null): void;
+  setNodeEdit(n: ViewState["nodeEdit"]): void;
 }
 
 export const useView = create<ViewState>()((set) => ({
@@ -44,6 +48,7 @@ export const useView = create<ViewState>()((set) => ({
   menu: null,
   tool: "select",
   sheetDraft: null,
+  nodeEdit: null,
   setView: (vpt, size) => set({ vpt, size }),
   setCursor: (cursor) => set({ cursor }),
   setControls: (controls) => set({ controls }),
@@ -51,6 +56,7 @@ export const useView = create<ViewState>()((set) => ({
   setMenu: (menu) => set({ menu }),
   setTool: (tool) => set({ tool, sheetDraft: null }),
   setSheetDraft: (sheetDraft) => set({ sheetDraft }),
+  setNodeEdit: (nodeEdit) => set({ nodeEdit }),
 }));
 
 /** Screen (canvas-relative px) → bed mm. */

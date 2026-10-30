@@ -56,6 +56,8 @@ interface EditorState {
   ungroupSelected(): void;
   /** Bring to front / forward, send backward / to back, within the current level. */
   restackSelected(where: Restack): void;
+  /** Swap one object at the current level for an edited version (node editing). Empty shapes delete it. */
+  replaceObject(id: string, obj: SceneObject, coalesceKey?: string): void;
   /** Material outline: set, change or remove (null). */
   setSheet(sheet: Sheet | null, coalesceKey?: string): void;
   /** Pack the selection (or everything) inside the material outline. */
@@ -241,6 +243,11 @@ export const useEditor = create<EditorState>()((set, get) => {
       const { children } = currentLevel(get());
       if (restack(children, selection, where) === children) return;
       editLevel((ch) => restack(ch, selection, where));
+    },
+
+    replaceObject(id, obj, coalesceKey) {
+      const gone = obj.kind === "vector" && !obj.shapes.some((s) => s.paths.length);
+      editLevel((children) => (gone ? children.filter((c) => c.id !== id) : children.map((c) => (c.id === id ? obj : c))), coalesceKey);
     },
 
     setSheet(sheet, coalesceKey) {

@@ -4,7 +4,8 @@
  */
 import { ActiveSelection, Point, type FabricObject } from "fabric";
 import { useEffect, type RefObject } from "react";
-import { matricesEqual, multiply, type Mat, type Pt } from "@/lib/geometry";
+import { apply, invert, matricesEqual, multiply, type Mat, type Pt } from "@/lib/geometry";
+import { insertNode, moveNode, nodeList, refit, type NodeRef } from "@/lib/editor/nodeEdit";
 import { currentLevel, useEditor } from "@/lib/editor/store";
 import { contextObjects } from "@/lib/sceneTree";
 import { screenToBed, useView } from "@/lib/editor/viewStore";
@@ -126,7 +127,7 @@ export function useFabricStage(hostRef: RefObject<HTMLDivElement | null>, elRef:
           f.offBed = it.live && isOffBed(it.src, bed().bedWidth, bed().bedHeight, it.live ? parentWorld : undefined);
           if (canvas.getObjects().indexOf(f) !== index) canvas.moveObjectTo(f, index);
         });
-        applySelection(state.selection);
+        if (!useView.getState().nodeEdit) applySelection(state.selection);
       } finally {
         syncing = false;
       }
@@ -153,11 +154,13 @@ export function useFabricStage(hostRef: RefObject<HTMLDivElement | null>, elRef:
       useEditor.getState().updateMatrices(update);
     });
 
-    // Double-click a group to edit inside it (like Illustrator); double-click outside to leave.
+    // Double-click a group to edit inside it (like Illustrator), a shape to edit its points;
+    // double-click outside to leave.
     canvas.on("mouse:dblclick", ({ target }) => {
       const s = useEditor.getState();
-      if (s.preview) return;
+      if (s.preview || useView.getState().nodeEdit) return;
       if (target instanceof DesignObject && target.selectable && target.source.kind === "group") s.enterGroup(target.gid);
+      else if (target instanceof DesignObject && target.selectable && target.source.kind === "vector") useView.getState().setNodeEdit({ id: target.gid, sel: null, draft: null });
       else if (!target || !target.selectable) s.exitGroup();
     });
 
@@ -201,7 +204,53 @@ export function useFabricStage(hostRef: RefObject<HTMLDivElement | null>, elRef:
       return [Math.round(x), Math.round(y)];
     };
     const sheetBetween = (a: Pt, b: Pt) => ({ x: Math.min(a[0], b[0]), y: Math.min(a[1], b[1]), width: Math.abs(b[0] - a[0]), height: Math.abs(b[1] - a[1]) });
+    // Point editing: the object being edited, with its bed matrix.
+    let dragNode: NodeRef | null = null;
+    const nodeTarget = () => {
+      const ne = useView.getState().nodeEdit;
+      if (!ne) return null;
+      const { children, parentWorld } = currentLevel(useEditor.getState());
+      const obj = children.find((c) => c.id === ne.id);
+      return obj?.kind === "vector" ? { ne, obj, world: multiply(parentWorld, obj.matrix) } : null;
+    };
+    const localPoint = (e: PointerEvent, world: Mat): Pt => {
+      const r = host.getBoundingClientRect();
+      return apply(invert(world), screenToBed(canvas.viewportTransform as Mat, e.clientX - r.left, e.clientY - r.top));
+    };
+    /** 7 screen px in the object's own units. */
+    const nodeTol = (world: Mat) => 7 / canvas.getZoom() / Math.sqrt(Math.abs(world[0] * world[3] - world[1] * world[2]) || 1);
+    const onNodeDown = (e: PointerEvent) => {
+      const t = nodeTarget();
+      if (!t) return useView.getState().setNodeEdit(null);
+      const p = localPoint(e, t.world);
+      const tol = nodeTol(t.world);
+      let best: NodeRef | null = null;
+      let bestD = tol;
+      for (const n of nodeList(t.obj)) {
+        const d = Math.hypot(n.pt[0] - p[0], n.pt[1] - p[1]);
+        if (d <= bestD) {
+          bestD = d;
+          best = n;
+        }
+      }
+      if (best) {
+        dragNode = best;
+        useView.getState().setNodeEdit({ ...t.ne, sel: best, draft: t.obj });
+      } else if (e.detail >= 2) {
+        const added = insertNode(t.obj, p, tol);
+        if (added) {
+          useEditor.getState().replaceObject(t.obj.id, refit(added.obj));
+          useView.getState().setNodeEdit({ ...t.ne, sel: added.ref, draft: null });
+        }
+      } else useView.getState().setNodeEdit({ ...t.ne, sel: null, draft: null });
+    };
     const onPointerDown = (e: PointerEvent) => {
+      if (e.button === 0 && useView.getState().nodeEdit && !panIdle()) {
+        e.preventDefault();
+        e.stopPropagation();
+        onNodeDown(e);
+        return;
+      }
       if (e.button === 0 && useView.getState().tool === "sheet" && !panIdle()) {
         e.preventDefault();
         e.stopPropagation();
@@ -218,6 +267,11 @@ export function useFabricStage(hostRef: RefObject<HTMLDivElement | null>, elRef:
       host.style.cursor = "grabbing";
     };
     const onPointerMove = (e: PointerEvent) => {
+      if (dragNode) {
+        const t = nodeTarget();
+        if (t?.ne.draft) useView.getState().setNodeEdit({ ...t.ne, draft: moveNode(t.ne.draft, dragNode, localPoint(e, t.world)) });
+        return;
+      }
       if (sheetFrom) {
         useView.getState().setSheetDraft(sheetBetween(sheetFrom, bedPoint(e)));
         return;
@@ -230,6 +284,13 @@ export function useFabricStage(hostRef: RefObject<HTMLDivElement | null>, elRef:
     };
     const idleCursor = () => (panIdle() ? "grab" : "");
     const onPointerUp = (e: PointerEvent) => {
+      if (dragNode) {
+        dragNode = null;
+        const t = nodeTarget();
+        if (t?.ne.draft && t.ne.draft !== t.obj) useEditor.getState().replaceObject(t.obj.id, refit(t.ne.draft));
+        if (t) useView.getState().setNodeEdit({ ...t.ne, draft: null });
+        return;
+      }
       if (sheetFrom) {
         const sheet = sheetBetween(sheetFrom, bedPoint(e));
         sheetFrom = null;
@@ -249,7 +310,7 @@ export function useFabricStage(hostRef: RefObject<HTMLDivElement | null>, elRef:
     // Fabric never saw the press: keep the release from it too, or it would treat it as a click
     // and select whatever is under the pointer.
     const onHostPointerUp = (e: PointerEvent) => {
-      if (!panFrom && !sheetFrom) return;
+      if (!panFrom && !sheetFrom && !useView.getState().nodeEdit) return;
       e.stopPropagation();
       onPointerUp(e);
     };
@@ -280,6 +341,26 @@ export function useFabricStage(hostRef: RefObject<HTMLDivElement | null>, elRef:
       else if (!hit && !(active && active.containsPoint(p))) s.setSelection([]);
       useView.getState().setMenu({ x: e.clientX, y: e.clientY });
     };
+    // Point editing hides the selection box (its handles would compete with the points).
+    const unsubNodes = useView.subscribe((s, prev) => {
+      if (!!s.nodeEdit === !!prev.nodeEdit) return;
+      syncing = true;
+      try {
+        if (s.nodeEdit) canvas.discardActiveObject();
+        else applySelection(useEditor.getState().selection);
+      } finally {
+        syncing = false;
+      }
+      canvas.selection = !s.nodeEdit && !panIdle();
+      canvas.skipTargetFind = !!s.nodeEdit;
+      host.style.cursor = s.nodeEdit ? "crosshair" : idleCursor();
+      canvas.requestRenderAll();
+    });
+    // Leave point editing when its object goes away (undo, delete) or the level changes.
+    const unsubNodeTarget = useEditor.subscribe((s, prev) => {
+      if (!useView.getState().nodeEdit) return;
+      if (s.preview || s.focus !== prev.focus || (s.scene.objects !== prev.scene.objects && !nodeTarget())) useView.getState().setNodeEdit(null);
+    });
     const unsubPan = useView.subscribe((s, prev) => {
       if (s.tool !== prev.tool) {
         canvas.selection = s.tool === "select" && !panIdle();
@@ -329,6 +410,8 @@ export function useFabricStage(hostRef: RefObject<HTMLDivElement | null>, elRef:
       unsubBed();
       ro.disconnect();
       unsubPan();
+      unsubNodes();
+      unsubNodeTarget();
       host.removeEventListener("pointerdown", onPointerDown, true);
       host.removeEventListener("pointerup", onHostPointerUp, true);
       window.removeEventListener("pointermove", onPointerMove);
