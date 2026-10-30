@@ -2,6 +2,7 @@
  * Operations panel logic: one row per distinct design colour plus one per bitmap.
  * Pure functions so the editor store and tests share exactly the same rules.
  */
+import { DEFAULT_HATCH_SPACING, tabsActive } from "./geometry";
 import { colorName } from "./import/color";
 import type { Material } from "./materials";
 import { colorUsage, findById, leaves, newId, type OperationRow, type OperationSource, type OperationType, type SceneObject } from "./scene";
@@ -93,15 +94,24 @@ export const OPERATION_LABEL: Record<OperationType, string> = {
   ignore: "Ignore",
 };
 
+type SummaryRow = Pick<OperationRow, "operation" | "speed" | "power" | "passes" | "pxsize" | "direction" | "bidirectional" | "photo" | "kerf" | "tabs" | "fillStyle" | "hatchSpacing" | "hatchAngle">;
+
 /** One-line summary for a collapsed step tile, e.g. "Cut · 900 mm/min · 90%". */
-export function stepSummary(row: Pick<OperationRow, "operation" | "speed" | "power" | "passes" | "pxsize" | "direction" | "bidirectional" | "photo">): string {
+export function stepSummary(row: SummaryRow): string {
   if (row.operation === "ignore") return "Ignore · the laser skips this";
   const parts = [OPERATION_LABEL[row.operation], `${row.speed} mm/min`, `${row.power}%`];
-  if (row.operation === "engrave") {
+  if (row.operation === "engrave" && (row.fillStyle === "lines" || row.fillStyle === "crosshatch")) {
+    parts.push(`${row.fillStyle === "lines" ? "line fill" : "crosshatch"} ${row.hatchSpacing ?? DEFAULT_HATCH_SPACING} mm`);
+    if (row.hatchAngle) parts.push(`${row.hatchAngle}°`);
+  } else if (row.operation === "engrave") {
     parts.push(`${row.pxsize} mm gap`);
     if (row.direction === "vertical") parts.push("vertical");
     if (row.bidirectional === false) parts.push("one-direction");
     if (row.photo?.mode === "dither") parts.push("dithered");
+  }
+  if (row.operation === "cut") {
+    if (row.kerf && row.kerf > 0) parts.push(`kerf ${row.kerf} mm`);
+    if (tabsActive(row.tabs)) parts.push(`${row.tabs.count} tab${row.tabs.count === 1 ? "" : "s"}`);
   }
   if (row.passes > 1) parts.push(`${row.passes} passes`);
   return parts.join(" · ");

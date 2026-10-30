@@ -61,6 +61,10 @@ inside it (even-odd). Duplicate outlines all wait for what is inside them. The w
 `insideFirst: true` on `cut` passes; scores don't free parts, so they keep the shortest
 travel. Jobs without the field run exactly as before.
 
+The web app does kerf compensation and holding tabs itself (cut polylines arrive already offset
+and split), and sends vector line / crosshatch fills as `score` passes of short lines, so the
+agent needs nothing extra for them.
+
 #### `engrave-fill` — filled vector shapes
 
 ```jsonc

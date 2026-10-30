@@ -2,7 +2,23 @@
  * Scene + operations → `greenhill-job` v1. Every object's full matrix (move, rotate, scale,
  * skew, flip) is applied to its polylines here, so the agent receives final bed coordinates.
  */
-import { apply, axisScales, boundsOfBox, closeRing, roundMm, roundPt, type Mat, type Pt } from "../geometry";
+import {
+  apply,
+  axisScales,
+  boundsOfBox,
+  closeRing,
+  DEFAULT_HATCH_ANGLE,
+  DEFAULT_HATCH_SPACING,
+  hatchPolygons,
+  ringSetWithTabs,
+  roundMm,
+  roundPt,
+  tabsActive,
+  type Mat,
+  type Pt,
+  type TabOptions,
+} from "../geometry";
+import { offsetPolygons } from "../geometry/clip";
 import { rowLabel, OPERATION_LABEL } from "../operations";
 import { leaves, type ImageObject, type OperationRow, type Scene, type SceneObject } from "../scene";
 import { isDefaultPhoto, photoOf, rasterGrid, type PhotoOptions, type RasterDirection } from "../image/photo";
@@ -36,12 +52,46 @@ const MAX_BAKE_SIDE = 8000;
 
 const toJob = (m: Mat, pts: Pt[]): JobPt[] => pts.map((p) => roundPt(apply(m, p)));
 
-function vectorPolylines(objects: SceneObject[], color: string): JobPt[][] {
+/** Cut-only geometry options; absent when they're all off, so plain rows build as before. */
+interface CutGeometry {
+  kerf: number;
+  tabs?: TabOptions;
+}
+
+export function cutGeometry(row: Pick<OperationRow, "operation" | "kerf" | "tabs">): CutGeometry | undefined {
+  if (row.operation !== "cut") return undefined;
+  const kerf = Number.isFinite(row.kerf) && (row.kerf as number) > 0 ? (row.kerf as number) : 0;
+  const tabs = tabsActive(row.tabs) ? row.tabs : undefined;
+  return kerf || tabs ? { kerf, tabs } : undefined;
+}
+
+/**
+ * One shape's closed paths (bed mm) after kerf and tabs. Kerf offsets the shape as one even-odd
+ * set, so outlines grow and holes shrink by kerf/2 and the part keeps its drawn size. Mitred
+ * joins keep outer corners sharp with few extra points.
+ */
+function cutLoops(rings: Pt[][], geo: CutGeometry): Pt[][] {
+  const loops = geo.kerf ? offsetPolygons(rings, geo.kerf / 2, "miter") : rings.map(closeRing);
+  return geo.tabs ? ringSetWithTabs(loops, geo.tabs) : loops;
+}
+
+function vectorPolylines(objects: SceneObject[], color: string, geo?: CutGeometry): JobPt[][] {
   const out: JobPt[][] = [];
   for (const { obj: o, world } of leaves(objects)) {
     if (o.kind !== "vector") continue;
     for (const s of o.shapes) {
       if (s.stroke !== color && s.fill !== color) continue;
+      if (geo) {
+        // Open lines are cut as drawn: they have no inside to compensate or hold.
+        const rings = s.paths.filter((p) => p.closed && p.points.length >= 3).map((p) => p.points.map((pt) => apply(world, pt)));
+        for (const loop of cutLoops(rings, geo)) if (loop.length >= 2) out.push(loop.map(roundPt));
+        for (const p of s.paths) {
+          if (p.closed && p.points.length >= 3) continue;
+          const pts = toJob(world, p.points);
+          if (pts.length >= 2) out.push(p.closed ? closeRing(pts) : pts);
+        }
+        continue;
+      }
       for (const p of s.paths) {
         const pts = toJob(world, p.points);
         if (pts.length >= 2) out.push(p.closed ? closeRing(pts) : pts);
@@ -111,6 +161,16 @@ export function rasterFields(row: Pick<OperationRow, "direction" | "bidirectiona
   };
 }
 
+/** Vector fill lines for an engrave row with fillStyle lines/crosshatch. */
+function hatchLines(polygons: JobPt[][][], row: Pick<OperationRow, "fillStyle" | "hatchSpacing" | "hatchAngle">): JobPt[][] {
+  const spacing = row.hatchSpacing !== undefined && row.hatchSpacing > 0 ? row.hatchSpacing : DEFAULT_HATCH_SPACING;
+  const angle = Number.isFinite(row.hatchAngle) ? (row.hatchAngle as number) : DEFAULT_HATCH_ANGLE;
+  const style = row.fillStyle === "crosshatch" ? "crosshatch" : "lines";
+  return hatchPolygons(polygons, style, spacing, angle)
+    .map((l) => l.map(roundPt))
+    .filter(([a, b]) => a[0] !== b[0] || a[1] !== b[1]); // too short to survive µm rounding
+}
+
 async function defaultBaker(req: BakeRequest): Promise<string> {
   const { bakeImageInBrowser } = await import("./bakeImage");
   return bakeImageInBrowser(req);
@@ -146,10 +206,19 @@ export async function buildJob(
     if (row.operation === "engrave") {
       const polygons = fillPolygons(scene.objects, color);
       if (!polygons.length) continue;
+      if (row.fillStyle === "lines" || row.fillStyle === "crosshatch") {
+        // Fill lines are plain laser-on vectors: a score pass, which the agent runs as-is.
+        const polylines = hatchLines(polygons, row);
+        if (!polylines.length) continue;
+        const name = row.fillStyle === "lines" ? "Line fill" : "Crosshatch";
+        const pass: VectorPass = { type: "score", ...common, label: `${name} – ${rowLabel(row, scene.objects)}`, polylines };
+        passes.push(pass);
+        continue;
+      }
       const pass: EngraveFillPass = { type: "engrave-fill", ...common, pxsize: row.pxsize, ...rasterFields(row), polygons };
       passes.push(pass);
     } else {
-      const polylines = vectorPolylines(scene.objects, color);
+      const polylines = vectorPolylines(scene.objects, color, cutGeometry(row));
       if (!polylines.length) continue;
       // Cuts free parts, so holes and inner parts go first; scores keep the shortest travel.
       const order = row.operation === "cut" ? { insideFirst: true } : {};

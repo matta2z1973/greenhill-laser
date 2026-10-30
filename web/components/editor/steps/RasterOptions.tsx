@@ -2,17 +2,19 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useEditor } from "@/lib/editor/store";
+import { DEFAULT_HATCH_ANGLE, DEFAULT_HATCH_SPACING, MIN_HATCH_SPACING } from "@/lib/geometry";
 import { DEFAULT_DITHER, photoOf, rasterGrid, type DitherAlgorithm, type PhotoOptions } from "@/lib/image/photo";
 import { imagePlan } from "@/lib/job";
 import { leaves, type ImageObject, type OperationRow, type SceneObject } from "@/lib/scene";
 import { Dialog } from "../../ui/Dialog";
+import { NumberField } from "../../ui/NumberField";
 
 /** Two-choice toggle in the same style as the operation buttons. */
 function Toggle<T extends string>({ label, value, options, onChange }: { label: string; value: T; options: { value: T; label: string; title: string }[]; onChange(v: T): void }) {
   return (
     <div>
       <span className="text-[11px] font-medium uppercase tracking-wide text-stone-500">{label}</span>
-      <div role="radiogroup" aria-label={label} className="mt-0.5 grid grid-cols-2 gap-1 rounded-lg bg-stone-100 p-0.5">
+      <div role="radiogroup" aria-label={label} className="mt-0.5 grid gap-1 rounded-lg bg-stone-100 p-0.5" style={{ gridTemplateColumns: `repeat(${options.length}, 1fr)` }}>
         {options.map((o) => (
           <button
             key={o.value}
@@ -64,35 +66,57 @@ const PATTERNS: { value: DitherAlgorithm; label: string }[] = [
   { value: "threshold", label: "Threshold — black and white only, for logos" },
 ];
 
-/** Raster ("engrave") step options: line direction, travel, and photo processing for images. */
+/** Raster ("engrave") step options: fill style for shapes, line direction, travel, and photo processing for images. */
 export function RasterOptions({ row, objects }: { row: OperationRow; objects: SceneObject[] }) {
   const setRow = useEditor((s) => s.setRow);
   const photo = photoOf(row.photo);
   const setPhoto = (patch: Partial<PhotoOptions>, field: string) => setRow(row.id, { photo: { ...photo, ...patch } }, `photo-${field}`);
   const imageRef = row.source.kind === "image" ? leaves(objects).find((l) => l.obj.id === (row.source as { objectId: string }).objectId) : undefined;
+  // setRow's patch type in the store predates the fill fields; it merges any patch as-is.
+  const patchRow = (patch: Partial<OperationRow>, field: string) => setRow(row.id, patch as Parameters<typeof setRow>[1], field);
+  const fillStyle = row.source.kind === "color" ? (row.fillStyle ?? "raster") : "raster";
 
   return (
     <div className="mt-3 space-y-2 border-t border-stone-100 pt-2">
-      <div className="grid grid-cols-2 gap-2">
+      {row.source.kind === "color" && (
         <Toggle
-          label="Lines"
-          value={row.direction ?? "horizontal"}
-          onChange={(v) => setRow(row.id, { direction: v === "horizontal" ? undefined : v }, "direction")}
+          label="Fill"
+          value={fillStyle}
+          onChange={(v) => patchRow({ fillStyle: v === "raster" ? undefined : v }, "fillStyle")}
           options={[
-            { value: "horizontal", label: "Horizontal", title: "Lines run left–right (default)" },
-            { value: "vertical", label: "Vertical", title: "Lines run top–bottom" },
+            { value: "raster", label: "Raster", title: "Scan back and forth across the shape (default)" },
+            { value: "lines", label: "Lines", title: "Burn parallel lines inside the shape; fast for big shapes" },
+            { value: "crosshatch", label: "Crosshatch", title: "Two sets of lines at right angles" },
           ]}
         />
-        <Toggle
-          label="Travel"
-          value={row.bidirectional === false ? "one" : "two"}
-          onChange={(v) => setRow(row.id, { bidirectional: v === "two" ? undefined : false }, "bidirectional")}
-          options={[
-            { value: "two", label: "Two-way", title: "Two-direction: alternate lines go opposite ways (faster, default)" },
-            { value: "one", label: "One-way", title: "One-direction: every line the same way (cleanest edges, slower)" },
-          ]}
-        />
-      </div>
+      )}
+      {fillStyle !== "raster" ? (
+        <div className="grid grid-cols-2 gap-2">
+          <NumberField label="Line spacing" unit="mm" value={row.hatchSpacing ?? DEFAULT_HATCH_SPACING} min={MIN_HATCH_SPACING} max={10} step={0.05} decimals={3} onCommit={(v) => patchRow({ hatchSpacing: v }, "hatchSpacing")} />
+          <NumberField label="Angle" unit="°" value={row.hatchAngle ?? DEFAULT_HATCH_ANGLE} min={-180} max={180} step={15} decimals={1} onCommit={(v) => patchRow({ hatchAngle: v }, "hatchAngle")} />
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 gap-2">
+          <Toggle
+            label="Lines"
+            value={row.direction ?? "horizontal"}
+            onChange={(v) => setRow(row.id, { direction: v === "horizontal" ? undefined : v }, "direction")}
+            options={[
+              { value: "horizontal", label: "Horizontal", title: "Lines run left–right (default)" },
+              { value: "vertical", label: "Vertical", title: "Lines run top–bottom" },
+            ]}
+          />
+          <Toggle
+            label="Travel"
+            value={row.bidirectional === false ? "one" : "two"}
+            onChange={(v) => setRow(row.id, { bidirectional: v === "two" ? undefined : false }, "bidirectional")}
+            options={[
+              { value: "two", label: "Two-way", title: "Two-direction: alternate lines go opposite ways (faster, default)" },
+              { value: "one", label: "One-way", title: "One-direction: every line the same way (cleanest edges, slower)" },
+            ]}
+          />
+        </div>
+      )}
 
       {imageRef && imageRef.obj.kind === "image" && (
         <>

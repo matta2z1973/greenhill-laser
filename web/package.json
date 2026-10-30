@@ -13,6 +13,7 @@
   "dependencies": {
     "@supabase/ssr": "0.12.7",
     "@supabase/supabase-js": "2.117.3",
+    "clipper2-ts": "2.0.1-18",
     "dxf-parser": "1.1.2",
     "fabric": "7.4.0",
     "next": "16.4.2",

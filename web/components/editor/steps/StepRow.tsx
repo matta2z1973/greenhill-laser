@@ -39,6 +39,9 @@ export function StepRow({ row, objects, number, dragging, handleProps }: Props) 
   const image = row.source.kind === "image" ? findById(objects, row.source.objectId) : undefined;
   const ignored = row.operation === "ignore";
   const label = rowLabel(row, objects);
+  // setRow's patch type in the store predates the cut/fill fields; it merges any patch as-is.
+  const patchRow = (patch: Partial<OperationRow>, field: string) => setRow(row.id, patch as Parameters<typeof setRow>[1], field);
+  const hatching = row.source.kind === "color" && (row.fillStyle === "lines" || row.fillStyle === "crosshatch");
 
   return (
     <div className={`rounded-xl border bg-white shadow-sm ${ignored ? "border-dashed border-stone-300" : "border-stone-200"} ${dragging ? "ring-2 ring-teal-600" : ""}`}>
@@ -102,14 +105,35 @@ export function StepRow({ row, objects, number, dragging, handleProps }: Props) 
               <NumberField label="Speed" unit="mm/min" value={row.speed} min={1} max={DEFAULT_MACHINE.maxFeedRate} step={50} decimals={0} onCommit={(v) => setRow(row.id, { speed: v }, "speed")} className="col-span-2" />
               <NumberField label="Power" unit="%" value={row.power} min={0} max={100} step={1} decimals={1} onCommit={(v) => setRow(row.id, { power: v }, "power")} />
               <NumberField label="Passes" value={row.passes} min={1} max={20} integer decimals={0} onCommit={(v) => setRow(row.id, { passes: v }, "passes")} />
-              {row.operation === "engrave" && (
+              {row.operation === "engrave" && !hatching && (
                 <NumberField label="Line gap" unit="mm" value={row.pxsize} min={0.05} max={2} step={0.05} decimals={3} onCommit={(v) => setRow(row.id, { pxsize: v }, "pxsize")} className="col-span-2" />
               )}
             </div>
           )}
+          {row.operation === "cut" && <CutOptions row={row} patchRow={patchRow} />}
           {row.operation === "engrave" && <RasterOptions row={row} objects={objects} />}
         </div>
       )}
+    </div>
+  );
+}
+
+const DEFAULT_TAB_WIDTH = 0.5;
+
+/** Cut-only settings: kerf compensation and holding tabs. */
+function CutOptions({ row, patchRow }: { row: OperationRow; patchRow(patch: Partial<OperationRow>, field: string): void }) {
+  const count = row.tabs?.count ?? 0;
+  const width = row.tabs?.width ?? DEFAULT_TAB_WIDTH;
+  const setTabs = (c: number, w: number) => patchRow({ tabs: c > 0 ? { count: c, width: w } : undefined }, "tabs");
+  return (
+    <div className="mt-3 border-t border-stone-100 pt-2">
+      <div className="grid grid-cols-3 gap-2">
+        <NumberField label="Kerf" unit="mm" value={row.kerf ?? 0} min={0} max={1} step={0.05} decimals={3} onCommit={(v) => patchRow({ kerf: v > 0 ? v : undefined }, "kerf")} />
+        <NumberField label="Tabs" value={count} min={0} max={20} integer decimals={0} onCommit={(v) => setTabs(v, width)} />
+        <NumberField label="Tab width" unit="mm" value={width} min={0.1} max={5} step={0.1} decimals={2} disabled={count === 0} onCommit={(v) => setTabs(count, v)} />
+      </div>
+      <p className="mt-1 text-[11px] text-stone-500">Kerf: beam width; parts come out the size you drew. Typical 0.1–0.2 mm.</p>
+      <p className="text-[11px] text-stone-500">Tabs: small uncut bridges that hold parts in the sheet. 0 = off.</p>
     </div>
   );
 }
