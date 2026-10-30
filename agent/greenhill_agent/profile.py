@@ -35,6 +35,10 @@ class JobSourceConfig:
     type: str = "folder"  # "folder" (USB / shared drive) or "supabase" (web app queue)
     folder: str = "jobs"  # relative paths are relative to agent/
     poll_seconds: float = 3.0
+    # Also watch this folder (e.g. a shared drive, S:\LaserJobs or \\server\share\LaserJobs) for
+    # downloaded *.greenhill-job.json files, shown in the same kiosk queue. "" = off. Only
+    # with type "supabase"; relative paths are relative to agent/.
+    watch_folder: str = ""
     # supabase: put these in profile.local.json only (the password must never be committed)
     supabase_url: str = ""
     supabase_anon_key: str = ""
@@ -124,12 +128,21 @@ class MachineProfile:
             raise ValueError("profile bed_init_creep_fraction must be between 0 and 0.5")
         if self.bed_init_overrun_mm <= 0 or not 0 <= self.bed_margin_mm < 50:
             raise ValueError("profile bed_init_overrun_mm / bed_margin_mm look wrong")
+        if self.job_source.watch_folder and self.job_source.type != "supabase":
+            raise ValueError("profile job_source.watch_folder only works with job_source.type "
+                             '"supabase" (a folder queue already is a folder)')
         for name in ("raster_bidir_offset_mm", "raster_bidir_offset_y_mm"):
             if abs(getattr(self, name)) > 5:
                 raise ValueError(f"profile {name} looks wrong (more than 5 mm)")
 
     def job_folder(self) -> Path:
         path = Path(self.job_source.folder)
+        return path if path.is_absolute() else AGENT_DIR / path
+
+    def watch_folder(self) -> Path | None:
+        if not self.job_source.watch_folder:
+            return None
+        path = Path(self.job_source.watch_folder)
         return path if path.is_absolute() else AGENT_DIR / path
 
 
