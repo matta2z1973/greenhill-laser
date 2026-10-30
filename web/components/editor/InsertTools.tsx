@@ -67,6 +67,9 @@ export function InsertTools({ disabled }: { disabled?: boolean }) {
           </div>
         )}
       </div>
+      <Button variant="ghost" icon="text" disabled={disabled} onClick={() => useView.getState().setTextEdit({ id: null })} title="Type text; the letters become shapes to cut, score or raster">
+        Text
+      </Button>
       <Button
         variant={tool === "sheet" ? "primary" : "ghost"}
         icon="sheet"

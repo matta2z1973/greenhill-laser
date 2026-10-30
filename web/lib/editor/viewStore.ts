@@ -4,7 +4,7 @@
  */
 import { create } from "zustand";
 import type { Mat, Pt } from "../geometry";
-import type { Sheet, VectorObject } from "../scene";
+import type { Sheet, TextSpec, VectorObject } from "../scene";
 import type { NodeRef } from "./nodeEdit";
 
 interface ViewState {
@@ -29,6 +29,10 @@ interface ViewState {
   sheetDraft: Sheet | null;
   /** Editing the points of one vector object at the current level; `draft` while a point is dragged. */
   nodeEdit: { id: string; sel: NodeRef | null; draft: VectorObject | null } | null;
+  /** Text dialog: adding new text (id null) or editing the words of a text object. */
+  textEdit: { id: string | null; initial?: TextSpec } | null;
+  /** Offset dialog for the selection. */
+  offsetOpen: boolean;
   setView(vpt: Mat, size: { width: number; height: number }): void;
   setCursor(p: Pt | null): void;
   setControls(c: ViewState["controls"]): void;
@@ -37,6 +41,8 @@ interface ViewState {
   setTool(t: ViewState["tool"]): void;
   setSheetDraft(s: Sheet | null): void;
   setNodeEdit(n: ViewState["nodeEdit"]): void;
+  setTextEdit(t: ViewState["textEdit"]): void;
+  setOffsetOpen(open: boolean): void;
 }
 
 export const useView = create<ViewState>()((set) => ({
@@ -49,6 +55,8 @@ export const useView = create<ViewState>()((set) => ({
   tool: "select",
   sheetDraft: null,
   nodeEdit: null,
+  textEdit: null,
+  offsetOpen: false,
   setView: (vpt, size) => set({ vpt, size }),
   setCursor: (cursor) => set({ cursor }),
   setControls: (controls) => set({ controls }),
@@ -57,6 +65,8 @@ export const useView = create<ViewState>()((set) => ({
   setTool: (tool) => set({ tool, sheetDraft: null }),
   setSheetDraft: (sheetDraft) => set({ sheetDraft }),
   setNodeEdit: (nodeEdit) => set({ nodeEdit }),
+  setTextEdit: (textEdit) => set({ textEdit }),
+  setOffsetOpen: (offsetOpen) => set({ offsetOpen }),
 }));
 
 /** Screen (canvas-relative px) → bed mm. */

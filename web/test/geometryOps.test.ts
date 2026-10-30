@@ -250,7 +250,9 @@ describe("rows without the new fields", () => {
 
   it("build byte-identical jobs to before (golden)", async () => {
     const job = await buildJob(scene(objects), rows, { bakeImage: fakeBaker });
-    expect(JSON.stringify(job)).toBe(GOLDEN);
+    // insideFirst (cut order, tested in job.test.ts) arrived after this golden was recorded.
+    expect(job.passes.find((p) => p.type === "cut")).toMatchObject({ insideFirst: true });
+    expect(JSON.stringify(job, (k, v) => (k === "insideFirst" ? undefined : v))).toBe(GOLDEN);
   });
 
   it("match rows with every new option explicitly off", async () => {

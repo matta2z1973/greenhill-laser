@@ -14,6 +14,7 @@ import { colorName } from "../import/color";
 import { applyMaterial, colorsIn, moveRow, recolor, sortByRank, syncOperations, unusedColor, withOperation } from "../operations";
 import { emptyScene, newId, objectsBounds, type OperationRow, type OperationType, type Scene, type SceneObject, type Sheet } from "../scene";
 import { arrangeInSheet } from "../arrange/pack";
+import { combineObjects, offsetObjects, type BooleanOp, type JoinStyle } from "../geometry/clip";
 import { cloneWithNewIds, groupObjects, levelOf, replaceLevel, restack, toLocal, ungroupObjects, worldView, type Restack } from "../sceneTree";
 
 const HISTORY_LIMIT = 100;
@@ -66,7 +67,15 @@ interface EditorState {
   copyInGrid(cols: number, rows: number, gapX: number, gapY: number): void;
   enterGroup(id: string): void;
   exitGroup(): void;
-  setRow(id: string, patch: Partial<Pick<OperationRow, "speed" | "power" | "passes" | "pxsize" | "direction" | "bidirectional" | "photo">>, field: string): void;
+  setRow(
+    id: string,
+    patch: Partial<Pick<OperationRow, "speed" | "power" | "passes" | "pxsize" | "direction" | "bidirectional" | "photo" | "kerf" | "tabs" | "fillStyle" | "hatchSpacing" | "hatchAngle">>,
+    field: string,
+  ): void;
+  /** Combine the selected shapes into one (they're replaced by the result). */
+  combineSelected(op: BooleanOp): void;
+  /** Add an outline `delta` mm outside (or inside, if negative) the selection. */
+  offsetSelected(delta: number, join: JoinStyle): void;
   setRowOperation(id: string, op: OperationType): void;
   reorderRows(from: number, to: number): void;
   /** Recolour the selected shapes so they run in another step; null = a new step of their own. */
@@ -243,6 +252,34 @@ export const useEditor = create<EditorState>()((set, get) => {
       const { children } = currentLevel(get());
       if (restack(children, selection, where) === children) return;
       editLevel((ch) => restack(ch, selection, where));
+    },
+
+    combineSelected(op) {
+      const { selection, toast } = get();
+      if (selection.length < 2) return toast("info", "Select two or more shapes to combine them (Shift-click).");
+      const picked = selectedObjects(get());
+      if (picked.some((o) => o.kind === "image")) return toast("info", "Photos can't be combined. Select only shapes.");
+      const verb = { union: "Combined", difference: "Subtracted", intersection: "Intersected", xor: "Excluded" }[op];
+      const result = combineObjects(op, picked, { name: verb === "Combined" ? "Combined shape" : `${verb} shape` });
+      if (!result) return toast("info", op === "intersection" ? "Those shapes don't overlap, so there's nothing in common." : "Nothing would be left after that, so nothing changed.");
+      const sel = new Set(selection);
+      editLevel((children, parentWorld) => {
+        const at = children.findIndex((c) => sel.has(c.id));
+        const kept = children.filter((c) => !sel.has(c.id));
+        kept.splice(at, 0, { ...result, matrix: toLocal(result.matrix, parentWorld) });
+        return kept;
+      });
+      set({ selection: [result.id] });
+    },
+
+    offsetSelected(delta, join) {
+      const { selection, toast } = get();
+      if (!selection.length) return;
+      const picked = selectedObjects(get()).filter((o) => o.kind !== "image");
+      const result = offsetObjects(picked, delta, join, { name: delta >= 0 ? `Outline +${delta} mm` : `Inline ${delta} mm` });
+      if (!result) return toast("info", delta < 0 ? "Shrinking that far leaves nothing. Try a smaller distance." : "There's no closed shape to offset (open lines can't be offset).");
+      editLevel((children, parentWorld) => [...children, { ...result, matrix: toLocal(result.matrix, parentWorld) }]);
+      set({ selection: [result.id] });
     },
 
     replaceObject(id, obj, coalesceKey) {

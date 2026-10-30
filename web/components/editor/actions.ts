@@ -85,9 +85,12 @@ export function insertObject(obj: SceneObject) {
   useEditor.getState().addObjects(placed.objects);
 }
 
-/** Label maker for test cards; set once the text tool's fonts are available. */
-let testLabels: (() => Promise<LabelMaker | undefined>) | null = null;
-export const setTestLabels = (f: typeof testLabels) => (testLabels = f);
+/** Test card labels in the single-line font (quick to score); none if the font can't load. */
+async function testLabelMaker(): Promise<LabelMaker> {
+  const [{ loadFont }, { textToObject, DEFAULT_TEXT }] = await Promise.all([import("@/lib/text/fonts"), import("@/lib/text/textToObject")]);
+  const font = await loadFont("single-line");
+  return (text, sizeMm, color) => textToObject({ ...DEFAULT_TEXT, text, fontId: "single-line", sizeMm, color }, font);
+}
 
 /**
  * Put a material test card on the bed and fill in each square's step (speed × power), as one
@@ -95,7 +98,7 @@ export const setTestLabels = (f: typeof testLabels) => (testLabels = f);
  */
 export async function addTestGrid(spec: TestGridSpec) {
   const { scene } = useEditor.getState();
-  const label = testLabels ? await testLabels().catch(() => undefined) : undefined;
+  const label = await testLabelMaker().catch(() => undefined);
   const { group, settings } = testGrid(spec, scene.objects, label);
   insertObject(group);
   const material = getMaterial(scene.materialId, useEditor.getState().materials);

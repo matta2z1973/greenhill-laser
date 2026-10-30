@@ -160,7 +160,12 @@ export function useFabricStage(hostRef: RefObject<HTMLDivElement | null>, elRef:
       const s = useEditor.getState();
       if (s.preview || useView.getState().nodeEdit) return;
       if (target instanceof DesignObject && target.selectable && target.source.kind === "group") s.enterGroup(target.gid);
-      else if (target instanceof DesignObject && target.selectable && target.source.kind === "vector") useView.getState().setNodeEdit({ id: target.gid, sel: null, draft: null });
+      else if (target instanceof DesignObject && target.selectable && target.source.kind === "vector") {
+        // Text opens its words for editing; any other shape, its points.
+        const src = target.source;
+        if (src.text) useView.getState().setTextEdit({ id: target.gid, initial: { ...src.text, color: src.shapes[0]?.fill ?? src.shapes[0]?.stroke ?? src.text.color } });
+        else useView.getState().setNodeEdit({ id: target.gid, sel: null, draft: null });
+      }
       else if (!target || !target.selectable) s.exitGroup();
     });
 

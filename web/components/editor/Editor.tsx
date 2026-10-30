@@ -10,6 +10,7 @@ import { importFiles, type DuplicateChoice } from "./actions";
 import { ArrangePanel } from "./ArrangePanel";
 import { CanvasMenu } from "./CanvasMenu";
 import { CanvasStage } from "./canvas/CanvasStage";
+import { DesignDialogs } from "./DesignDialogs";
 import { DuplicateJobDialog } from "./DuplicateJobDialog";
 import { DxfUnitsBox } from "./DxfUnitsBox";
 import { EmptyState } from "./EmptyState";
@@ -131,6 +132,7 @@ export default function Editor({ mode = "design" }: { mode?: "design" | "job" })
         }}
       />
       <CanvasMenu />
+      <DesignDialogs />
       <Toasts />
       <ErrorsDialog errors={errors} onClose={() => setErrors([])} />
       <OpenDialog open={openDialog} onClose={() => setOpenDialog(false)} />

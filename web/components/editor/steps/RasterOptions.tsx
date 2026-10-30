@@ -72,8 +72,7 @@ export function RasterOptions({ row, objects }: { row: OperationRow; objects: Sc
   const photo = photoOf(row.photo);
   const setPhoto = (patch: Partial<PhotoOptions>, field: string) => setRow(row.id, { photo: { ...photo, ...patch } }, `photo-${field}`);
   const imageRef = row.source.kind === "image" ? leaves(objects).find((l) => l.obj.id === (row.source as { objectId: string }).objectId) : undefined;
-  // setRow's patch type in the store predates the fill fields; it merges any patch as-is.
-  const patchRow = (patch: Partial<OperationRow>, field: string) => setRow(row.id, patch as Parameters<typeof setRow>[1], field);
+  const patchRow = (patch: Parameters<typeof setRow>[1], field: string) => setRow(row.id, patch, field);
   const fillStyle = row.source.kind === "color" ? (row.fillStyle ?? "raster") : "raster";
 
   return (

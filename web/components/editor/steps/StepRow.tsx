@@ -39,8 +39,7 @@ export function StepRow({ row, objects, number, dragging, handleProps }: Props) 
   const image = row.source.kind === "image" ? findById(objects, row.source.objectId) : undefined;
   const ignored = row.operation === "ignore";
   const label = rowLabel(row, objects);
-  // setRow's patch type in the store predates the cut/fill fields; it merges any patch as-is.
-  const patchRow = (patch: Partial<OperationRow>, field: string) => setRow(row.id, patch as Parameters<typeof setRow>[1], field);
+  const patchRow = (patch: Parameters<typeof setRow>[1], field: string) => setRow(row.id, patch, field);
   const hatching = row.source.kind === "color" && (row.fillStyle === "lines" || row.fillStyle === "crosshatch");
 
   return (
