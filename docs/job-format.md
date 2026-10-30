@@ -51,6 +51,10 @@ UI and job log can show intent.
 
 The agent may reorder polylines and reverse their direction to reduce travel.
 
+The web app does kerf compensation and holding tabs itself (cut polylines arrive already offset
+and split), and sends vector line / crosshatch fills as `score` passes of short lines, so the
+agent needs nothing extra for them.
+
 #### `engrave-fill` — filled vector shapes
 
 ```jsonc

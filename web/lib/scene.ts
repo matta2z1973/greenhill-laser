@@ -13,8 +13,10 @@ import {
   multiply,
   unionBounds,
   type Bounds,
+  type FillStyle,
   type Mat,
   type Polyline,
+  type TabOptions,
 } from "./geometry";
 import type { PhotoOptions, RasterDirection } from "./image/photo";
 
@@ -80,6 +82,18 @@ export interface OperationRow {
   bidirectional?: boolean;
   /** Image rows only: dithering, brightness/contrast, invert (baked into the PNG). */
   photo?: Partial<PhotoOptions>;
+  // Cut options — optional; absent / 0 = off.
+  /** Beam width (mm). Closed outlines are offset outward by kerf/2 (holes inward). */
+  kerf?: number;
+  /** Uncut bridges on each closed outline: `count` gaps of `width` mm. */
+  tabs?: TabOptions;
+  // Engrave options for colour (vector) rows.
+  /** "raster" (default): scanned fill. "lines" / "crosshatch": burned as vector fill lines. */
+  fillStyle?: FillStyle;
+  /** Distance between fill lines (mm), default 0.3. */
+  hatchSpacing?: number;
+  /** Fill line angle in degrees (0 = along x, clockwise on screen), default 0. */
+  hatchAngle?: number;
 }
 
 export const SCENE_VERSION = 2;
