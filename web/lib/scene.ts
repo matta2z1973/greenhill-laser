@@ -36,9 +36,31 @@ interface BaseObject {
   matrix: Mat;
 }
 
+/** What the text tool was given, kept on its object so the words can be edited later. */
+export interface TextSpec {
+  /** May contain newlines. */
+  text: string;
+  /** An id from lib/text/fonts FONTS. */
+  fontId: string;
+  /** Height of a capital letter (H) in mm: "letters about 20 mm tall". */
+  sizeMm: number;
+  align: "left" | "center" | "right";
+  /** Multiplier on the font's normal line height. */
+  lineSpacing: number;
+  /** Extra mm added between letters (negative squeezes them). */
+  letterSpacing: number;
+  /** "#RRGGBB" */
+  color: string;
+}
+
 export interface VectorObject extends BaseObject {
   kind: "vector";
   shapes: VectorShape[];
+  /**
+   * Set on objects made by the text tool. Only a recipe for re-editing: `shapes` stay the
+   * truth for drawing and the job, so transforms and older code can ignore it.
+   */
+  text?: TextSpec;
 }
 
 export interface ImageObject extends BaseObject {
