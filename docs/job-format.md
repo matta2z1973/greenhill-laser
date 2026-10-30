@@ -51,6 +51,16 @@ UI and job log can show intent.
 
 The agent may reorder polylines and reverse their direction to reduce travel.
 
+| field         | type    | default | meaning                                                   |
+|---------------|---------|---------|-----------------------------------------------------------|
+| `insideFirst` | boolean | `false` | `true`: cut everything inside a closed outline (holes, inner parts, open lines) before that outline, at every nesting level, so parts don't drop or shift before their insides are cut. Travel is still shortened within that rule. |
+
+A polyline counts as closed when its last point equals its first (within 1e-6 mm); a shape is
+inside one when its bounding box is within the outline's and most of a few sample points are
+inside it (even-odd). Duplicate outlines all wait for what is inside them. The web app sets
+`insideFirst: true` on `cut` passes; scores don't free parts, so they keep the shortest
+travel. Jobs without the field run exactly as before.
+
 #### `engrave-fill` — filled vector shapes
 
 ```jsonc
@@ -92,6 +102,7 @@ Jobs without these fields behave exactly as before. The agent rejects any other 
 Reject the job (with a readable message shown to the user) if:
 - `format`/`version` mismatch, unknown pass `type`, missing required fields;
 - `speed <= 0`, `power` outside 0–100, `pxsize <= 0`;
+- an optional field with the wrong type (e.g. `insideFirst` not a boolean);
 - any point/image outside the bed.
 
 ## Example

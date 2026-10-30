@@ -98,7 +98,8 @@ def compile_job(job: Any, profile: MachineProfile) -> CompiledJob:
         em.add(ops.Absolute())
 
         if ptype in ("cut", "score"):
-            ordered = sort_by_seektime(ps["polylines"], (em.x, em.y))
+            ordered = sort_by_seektime(ps["polylines"], (em.x, em.y),
+                                       inside_first=ps.get("insideFirst", False))
             summary.items = len(ordered)
             for _ in range(repeat):
                 _emit_polylines(em, ordered, ps["speed"], ps["power"], profile.seekrate)

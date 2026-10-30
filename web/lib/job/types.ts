@@ -12,6 +12,8 @@ export interface VectorPass extends PassBase {
   type: "cut" | "score";
   /** Closed shapes repeat the first point at the end. */
   polylines: JobPt[][];
+  /** Cut everything inside a closed outline before the outline. Default false. */
+  insideFirst?: boolean;
 }
 
 /** Optional raster options (docs/job-format.md § Raster options); omitted = the defaults. */

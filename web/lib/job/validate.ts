@@ -65,6 +65,7 @@ export function validateJob(job: GreenhillJob, machine: Pick<MachineProfile, "be
     switch (pass.type) {
       case "cut":
       case "score":
+        if (pass.insideFirst !== undefined && typeof pass.insideFirst !== "boolean") errors.push(`${name}: inside-first must be on or off.`);
         if (!Array.isArray(pass.polylines)) errors.push(`${name}: missing polylines.`);
         else pass.polylines.forEach((pl) => pl.forEach(check));
         break;
