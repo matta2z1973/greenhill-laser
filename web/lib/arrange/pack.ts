@@ -2,9 +2,10 @@
  * Auto-arrange: fit designs inside the material outline.
  *
  * Designs are packed by their bounding boxes (MaxRects, best-short-side-fit, optionally turned
- * 90°). True-shape nesting would fit more, but boxes are predictable and fast, and each design
- * stays one movable piece. Loose top-level objects whose boxes overlap (a part drawn as several
- * shapes, e.g. an outline plus its holes) are grouped first so they move together.
+ * 90° when it won't fit upright). True-shape nesting would fit more, but boxes are predictable
+ * and fast, and each design stays one movable piece. Loose top-level objects that sit inside
+ * another one's box (a part drawn as several shapes: an outline plus its holes or engraving) are
+ * grouped with it first so they move together; designs that merely overlap stay separate.
  */
 import { compose, isEmptyBounds, rotate, translate, type Bounds } from "../geometry";
 import { newId, objectBounds, type SceneObject, type Sheet } from "../scene";
@@ -48,7 +49,8 @@ function split(free: Rect, used: Rect): Rect[] {
 /**
  * Pack boxes into an area `width` × `height` with `spacing` between boxes (none at the area's
  * edges: pass an area already inset by the margin). Biggest first; each goes where it leaves the
- * least leftover along its shorter side, which keeps rows tidy.
+ * least leftover along its shorter side, which keeps rows tidy. A box is only turned when it
+ * fits nowhere upright (students don't expect their text sideways).
  */
 export function packRects(items: PackItem[], width: number, height: number, opts: { spacing?: number; allowRotate?: boolean } = {}) {
   const gap = Math.max(0, opts.spacing ?? 0);
@@ -61,6 +63,7 @@ export function packRects(items: PackItem[], width: number, height: number, opts
     let best: { rect: Rect; rotated: boolean; score: [number, number] } | null = null;
     const tries = opts.allowRotate && Math.abs(it.width - it.height) > 1e-6 ? [false, true] : [false];
     for (const rotated of tries) {
+      if (rotated && best) break;
       const w = (rotated ? it.height : it.width) + gap;
       const h = (rotated ? it.width : it.height) + gap;
       for (const f of free) {
@@ -86,15 +89,16 @@ export function packRects(items: PackItem[], width: number, height: number, opts
   return { placed, unplaced };
 }
 
-/** Union-find clusters of objects whose boxes overlap (or nest). */
-export function overlapClusters(objs: SceneObject[], bounds: Bounds[]): SceneObject[][] {
+/** Union-find clusters of objects whose boxes sit inside another's (within 0.01 mm). */
+export function nestedClusters(objs: SceneObject[], bounds: Bounds[]): SceneObject[][] {
   const parent = objs.map((_, i) => i);
   const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])));
   for (let i = 0; i < objs.length; i++) {
     for (let j = i + 1; j < objs.length; j++) {
       const a = bounds[i];
       const b = bounds[j];
-      if (a.minX < b.maxX && b.minX < a.maxX && a.minY < b.maxY && b.minY < a.maxY) parent[find(i)] = find(j);
+      const inside = (p: Bounds, q: Bounds) => p.minX >= q.minX - 0.01 && p.minY >= q.minY - 0.01 && p.maxX <= q.maxX + 0.01 && p.maxY <= q.maxY + 0.01;
+      if (inside(a, b) || inside(b, a)) parent[find(i)] = find(j);
     }
   }
   const groups = new Map<number, SceneObject[]>();
@@ -125,7 +129,7 @@ export function arrangeInSheet(
 ): ArrangeResult {
   const idGen = opts.idGen ?? newId;
   const usable = all.filter((o) => (!opts.only || opts.only.has(o.id)) && !isEmptyBounds(objectBounds(o)));
-  const clusters = overlapClusters(usable, usable.map((o) => objectBounds(o)));
+  const clusters = nestedClusters(usable, usable.map((o) => objectBounds(o)));
   let grouped = 0;
   let partNo = 0;
   const pieces = clusters.map((c) => {

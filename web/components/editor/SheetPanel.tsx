@@ -94,7 +94,7 @@ export function SheetPanel() {
               <Button variant="primary" icon="grid" className="w-full" onClick={() => arrangeInSheet({ spacing, margin, allowRotate: turn })}>
                 {selCount && !inGroup ? `Arrange ${selCount} selected inside` : "Arrange all inside"}
               </Button>
-              <p className="text-xs text-stone-500">Each design stays in one piece (overlapping shapes are grouped first), so you can still move it afterwards.</p>
+              <p className="text-xs text-stone-500">Each design stays in one piece (shapes inside another shape are grouped with it first), so you can still move it afterwards.</p>
             </div>
 
             <div className="flex gap-2">

@@ -308,7 +308,7 @@ export const useEditor = create<EditorState>()((set, get) => {
       get().commit((s) => ({ ...s, objects: r.objects }));
       set({ selection: r.ids });
       const fit = r.ids.length - r.unplaced;
-      const grouped = r.grouped ? ` Shapes that overlapped were grouped into parts so they move together.` : "";
+      const grouped = r.grouped ? ` Shapes drawn inside other shapes were grouped with them so they move together.` : "";
       if (r.unplaced) toast("warn", `${fit} of ${r.ids.length} fit on the material; ${r.unplaced} didn't and stayed where they were. Use a bigger sheet or less spacing.${grouped}`);
       else toast("success", `Arranged ${fit} ${fit === 1 ? "design" : "designs"} on the material.${grouped}`);
     },

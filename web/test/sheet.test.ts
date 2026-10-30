@@ -31,6 +31,18 @@ describe("packing", () => {
     }
   });
 
+  it("keeps pieces upright when they fit that way", () => {
+    const r = packRects([{ id: "a", width: 100, height: 20 }, { id: "b", width: 30, height: 10 }], 300, 300, { allowRotate: true });
+    expect(r.placed.every((p) => !p.rotated)).toBe(true);
+  });
+
+  it("groups only shapes inside another, not ones that merely overlap", () => {
+    const objs: SceneObject[] = [box("a", 0, 0, 50, 50), box("b", 40, 40, 50, 50)];
+    const r = arrangeInSheet(objs, { x: 0, y: 0, width: 300, height: 300 }, { spacing: 2, margin: 0, allowRotate: false });
+    expect(r.grouped).toBe(0);
+    expect(r.objects).toHaveLength(2);
+  });
+
   it("turns a long piece to fit when allowed", () => {
     expect(packRects([{ id: "a", width: 100, height: 20 }], 30, 120).unplaced).toEqual(["a"]);
     const r = packRects([{ id: "a", width: 100, height: 20 }], 30, 120, { allowRotate: true });

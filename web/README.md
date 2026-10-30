@@ -126,5 +126,16 @@ all, Ctrl+G group, Ctrl+Shift+G ungroup, Ctrl+] / Ctrl+[ forward / backward (wit
 front / back), Ctrl+S save, scroll to zoom, Space+drag, Ctrl+drag or middle-drag to pan. Steps: drag a tile by its header (mouse or touch),
 or focus it and press Alt+↑/↓; tiles collapse to a one-line summary (remembered for the session).
 
+Making things: **Shapes** (rectangle, circle, polygon, star, material test grid), **Text**
+(`lib/text`, bundled OFL fonts in `public/fonts`, plus a single-line Hershey font; double-click text
+to edit the words), **Material** draws the material outline (`scene.sheet`, a guide never sent to the
+laser) and the right panel's **Arrange all inside** packs designs into it (`lib/arrange/pack.ts`:
+shapes inside another shape are grouped with it first; boxes packed MaxRects, turned only when they
+won't fit upright). Double-click a shape to edit its points (`lib/editor/nodeEdit.ts`). Right-click:
+Offset, Combine / Subtract / Keep overlap / Remove overlap (`lib/geometry/clip.ts`, Clipper2).
+Arrange: Copy in a grid. Cut steps: kerf and tabs; raster steps on shapes: line / crosshatch fill;
+photo steps: dither patterns. The agent cuts holes and inner parts before their outline
+(`insideFirst` on cut passes).
+
 `test/contract.test.ts` builds a job from the fixtures into `../docs/contract/editor-job.json`,
 which the agent's tests also compile. After an intended format change: `UPDATE_CONTRACT=1 npm test`.
