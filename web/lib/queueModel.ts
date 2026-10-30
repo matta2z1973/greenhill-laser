@@ -42,6 +42,8 @@ export interface QueueJob {
   queuePosition: string;
   /** Short note, e.g. "Edited at the laser". */
   note: string | null;
+  /** When a teacher OK'd it (teachers' and the laser's own jobs are approved on queueing). */
+  approvedAt?: string | null;
 }
 
 /** A `jobs` row with embedded `owner:profiles(...)` and `material:materials(name)`. */
@@ -60,6 +62,7 @@ export interface JobRow {
   thumbnail_path?: string | null;
   queue_position?: string | null;
   note?: string | null;
+  approved_at?: string | null;
   owner?: { full_name: string | null; email: string } | null;
   material?: { name: string } | null;
 }
@@ -84,6 +87,7 @@ export function jobFromRow(r: JobRow): QueueJob {
     thumbnailPath: r.thumbnail_path ?? null,
     queuePosition: r.queue_position ?? r.queued_at,
     note: r.note?.trim() || null,
+    approvedAt: r.approved_at ?? null,
   };
 }
 
@@ -99,6 +103,8 @@ export function buildJobRow(input: {
   materialId: string | null;
   estSeconds: number | null;
   hasThumbnail?: boolean;
+  /** Steps summary for the job log (lib/jobSettings.ts). */
+  settings?: object | null;
 }) {
   return {
     id: input.id,
@@ -111,6 +117,7 @@ export function buildJobRow(input: {
     thumbnail_path: input.hasThumbnail ? jobThumbPath(input.uid, input.id) : null,
     status: "queued" as const,
     progress: 0,
+    ...(input.settings ? { settings: input.settings } : {}),
   };
 }
 
@@ -183,6 +190,61 @@ export const sortQueue = (jobs: QueueJob[]) =>
     .filter((j) => ACTIVE_STATUSES.includes(j.status))
     .sort((a, b) => Date.parse(a.queuePosition) - Date.parse(b.queuePosition) || a.queuedAt.localeCompare(b.queuedAt));
 
+// ---- teacher approval ------------------------------------------------------------------------
+
+/**
+ * Still waiting for a teacher's OK: the laser requires approval and nobody has given it. The
+ * kiosk won't load or start such a job. Approval never starts anything by itself.
+ */
+export function needsApproval(job: Pick<QueueJob, "status" | "approvedAt">, machine: Pick<MachineView, "requireApproval"> | null): boolean {
+  return !!machine?.requireApproval && (job.status === "queued" || job.status === "loaded") && !job.approvedAt;
+}
+
+/** Teachers approve or reject waiting jobs that need it. */
+export function canReview(job: Pick<QueueJob, "status" | "approvedAt">, machine: Pick<MachineView, "requireApproval"> | null, viewer: { isTeacher: boolean } | null): boolean {
+  return !!viewer?.isTeacher && needsApproval(job, machine);
+}
+
+// ---- reordering (teachers on the website; the kiosk has its own) -----------------------------
+
+/** Only jobs still waiting in line can be moved; loaded/cutting ones are already at the laser. */
+export const canMove = (job: Pick<QueueJob, "status">, viewer: { isTeacher: boolean } | null) => !!viewer?.isTeacher && job.status === "queued";
+
+/**
+ * Moving the waiting job at `from` to index `to` (both within `ids`, the waiting jobs in line
+ * order): the job it should now come right before, or null for the end of the line. The server
+ * (move_queued_job) puts it between its new neighbours. Null result: nothing to do.
+ */
+export function moveTarget(ids: string[], from: number, to: number): { jobId: string; beforeId: string | null } | null {
+  if (from < 0 || from >= ids.length) return null;
+  const clamped = Math.max(0, Math.min(to, ids.length - 1));
+  if (clamped === from) return null;
+  const rest = ids.filter((_, i) => i !== from);
+  return { jobId: ids[from], beforeId: rest[clamped] ?? null };
+}
+
+/** The list with one item moved (for showing the new order before the server answers). */
+export function moveItem<T>(list: T[], from: number, to: number): T[] {
+  const next = [...list];
+  const clamped = Math.max(0, Math.min(to, next.length - 1));
+  next.splice(clamped, 0, ...next.splice(from, 1));
+  return next;
+}
+
+/**
+ * The queue in line order, with the waiting jobs rearranged as `waitingOrder` says (ids, after
+ * a drag the server hasn't confirmed yet). Jobs already at the laser keep their places.
+ */
+export function applyWaitingOrder(active: QueueJob[], waitingOrder: string[] | null): QueueJob[] {
+  if (!waitingOrder) return active;
+  const waiting = active.filter((j) => j.status === "queued");
+  const byId = new Map(waiting.map((j) => [j.id, j]));
+  const ordered = waitingOrder.map((id) => byId.get(id)).filter((j): j is QueueJob => !!j);
+  if (ordered.length !== waiting.length) return active; // the queue changed meanwhile
+  let k = 0;
+  return active.map((j) => (j.status === "queued" ? ordered[k++] : j));
+}
+
 // ---- machine heartbeat ----------------------------------------------------------------------
 
 export const OFFLINE_AFTER_MS = 30_000;
@@ -195,6 +257,7 @@ export interface MachineRow {
   status: Record<string, unknown> | null;
   current_job_id: string | null;
   last_seen: string | null;
+  require_approval?: boolean | null;
 }
 
 export interface MachineView {
@@ -210,6 +273,8 @@ export interface MachineView {
   loadedJobName: string | null;
   currentJobId: string | null;
   lastSeen: string | null;
+  /** Students' jobs need a teacher's OK before they can be cut (a teacher setting). */
+  requireApproval: boolean;
 }
 
 /** Read the agent's status JSON; a heartbeat older than 30 s means the laser PC is offline. */
@@ -237,6 +302,7 @@ export function deriveMachine(row: MachineRow | null, now: number = Date.now()):
     loadedJobName: online ? str(s.loaded_job_name) : null,
     currentJobId: row?.current_job_id ?? null,
     lastSeen: row?.last_seen ?? null,
+    requireApproval: row?.require_approval === true,
   };
 }
 
@@ -258,7 +324,9 @@ export function machineHeadline(m: MachineView): { title: string; detail: string
 
 /** Turn RLS / network errors from job actions into friendly text. */
 export function friendlyQueueError(message: string, fallback: string): string {
-  if (/row-level security|permission|42501/i.test(message)) return "You're not allowed to do that.";
+  if (/row-level security|permission|42501|only a teacher|only teachers/i.test(message)) return "You're not allowed to do that.";
+  if (/no longer waiting/i.test(message)) return "That job is no longer waiting (it may have started or been canceled).";
+  if (/queue changed/i.test(message)) return "The queue changed while you were moving that job. Try again.";
   if (/fetch|network/i.test(message)) return "We couldn't reach the server. Check your connection and try again.";
   if (/payload too large|exceeded the maximum|413/i.test(message)) return "This job is too big to upload. Try smaller images or a coarser line gap.";
   return `${fallback} (${message})`;

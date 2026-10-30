@@ -3,7 +3,9 @@ plus agent-level checks that web cancel/stop are honored (and can never start a 
 
 from __future__ import annotations
 
+import dataclasses
 import json
+import logging
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -33,6 +35,8 @@ class FakeSupabase:
         self.jobs: dict[str, dict[str, Any]] = {}
         self.files: dict[str, bytes] = {}
         self.machine: dict[str, Any] = {}
+        self.require_approval = False  # machines.require_approval, embedded in job rows
+        self.approvals: list[str] = []
         self.tokens_issued = 0
         self.valid_tokens: set[str] = set()
         self.calls: list[tuple[str, str]] = []
@@ -91,7 +95,10 @@ class FakeSupabase:
             rows = [r for r in self.jobs.values() if self._match(r, params)]
             if req.method == "GET":
                 field = params.get("order", "queued_at").split(".")[0]
-                return httpx.Response(200, json=sorted(rows, key=lambda r: r.get(field) or r["queued_at"]))
+                rows = sorted(rows, key=lambda r: r.get(field) or r["queued_at"])
+                if "machine:machines" in params.get("select", ""):
+                    rows = [{**r, "machine": {"require_approval": self.require_approval}} for r in rows]
+                return httpx.Response(200, json=rows)
             if req.method == "PATCH":
                 for r in rows:
                     r.update(json.loads(req.content))
@@ -100,6 +107,14 @@ class FakeSupabase:
                 for r in rows:
                     del self.jobs[r["id"]]
                 return httpx.Response(200, json=rows)
+        if path == "/rest/v1/rpc/set_job_approval" and req.method == "POST":
+            body = json.loads(req.content)
+            row = self.jobs.get(body["job"])
+            if row is None or row["status"] not in ("queued", "loaded"):
+                return httpx.Response(400, json={"message": "That job is no longer waiting."})
+            row["approved_at"] = "2026-10-30T12:00:00+00:00" if body["approved"] else None
+            self.approvals.append(body["job"])
+            return httpx.Response(204)
         if path == "/rest/v1/machines" and req.method == "PATCH":
             self.machine.update(json.loads(req.content))
             return httpx.Response(204)
@@ -433,3 +448,95 @@ def test_queue_runs_in_queue_position_order_and_can_be_moved(fake: FakeSupabase)
     fake.jobs["a"]["status"] = "running"
     with pytest.raises(JobSourceError, match="no longer in the queue"):
         src.set_queue_position("a", datetime(2026, 1, 1, tzinfo=timezone.utc))
+
+
+# ---------------------------------------------------------------------- teacher approval
+
+def test_queue_and_flags_report_missing_approval(fake: FakeSupabase) -> None:
+    fake.add_job("a")
+    fake.add_job("b", approved_at="2026-10-30T11:00:00+00:00")
+    src = make_source(fake)
+    assert [q.needs_approval for q in src.list_queued()] == [False, False]  # not required
+    fake.require_approval = True
+    assert [q.needs_approval for q in src.list_queued()] == [True, False]
+    assert src.remote_flags("a").needs_approval and not src.remote_flags("b").needs_approval
+    src.approve("a")
+    assert fake.approvals == ["a"] and not src.remote_flags("a").needs_approval
+
+
+def pin_rig(fake: FakeSupabase, pin: str | None = "4321") -> Rig:
+    r = Rig(fake)
+    r.agent.profile = dataclasses.replace(r.agent.profile, firmware_pin=pin)
+    r.wait(lambda: r.machine.status().ready)
+    return r
+
+
+def test_unapproved_job_is_not_loaded_or_started(rig: Rig) -> None:
+    rig.fake.require_approval = True
+    rig.fake.add_job("a")
+    rig.agent.refresh_queue()
+    assert rig.agent.state.loaded is None and rig.fake.jobs["a"]["status"] == "queued"
+    assert rig.agent.snapshot()["queue"][0]["needs_approval"] is True
+    r = rig.client.post("/api/load/a", headers=HDR)
+    assert r.status_code == 409 and "teacher approval" in r.json()["error"]
+    assert rig.fake.jobs["a"]["status"] == "queued"  # never claimed
+    assert rig.client.post("/api/start", headers=HDR).status_code == 409
+    assert not [e for e in rig.sim.state.executed if e[0] == "line"]
+    # a teacher approves it on the website: the next poll loads it, but only Start runs it
+    rig.fake.jobs["a"]["approved_at"] = "2026-10-30T12:00:00+00:00"
+    rig.agent.refresh_queue()
+    assert rig.agent.state.loaded is not None and rig.agent.state.run_state == "idle"
+    assert not [e for e in rig.sim.state.executed if e[0] == "line"]
+
+
+def test_start_rechecks_approval_just_before_running(rig: Rig) -> None:
+    rig.fake.require_approval = True
+    rig.fake.add_job("a", approved_at="2026-10-30T11:00:00+00:00")
+    rig.agent.refresh_queue()
+    assert rig.agent.state.loaded is not None
+    rig.fake.jobs["a"]["approved_at"] = None  # taken back since the last poll
+    with pytest.raises(AgentError, match="teacher approval"):
+        rig.agent.start()
+    assert rig.agent.state.run_state == "idle"
+    assert not [e for e in rig.sim.state.executed if e[0] == "line"]
+    assert any("teacher approval" in b for b in rig.agent.start_blockers())
+    # the next poll puts it back in line
+    rig.agent.refresh_queue()
+    assert rig.agent.state.loaded is None and rig.fake.jobs["a"]["status"] == "queued"
+    assert "approval" in rig.agent.state.message
+
+
+def test_kiosk_approves_with_the_teacher_pin(fake: FakeSupabase, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO, logger="greenhill_agent")
+    fake.require_approval = True
+    fake.add_job("a")
+    rig = pin_rig(fake)
+    try:
+        rig.agent.refresh_queue()
+        assert rig.agent.snapshot()["approval_pin_set"] is True
+        bad = rig.client.post("/api/approve/a", headers=HDR, json={"pin": "0000"})
+        assert bad.status_code == 409 and "Wrong PIN" in bad.json()["error"]
+        assert fake.approvals == []
+        assert rig.client.post("/api/approve/a", headers=HDR).status_code == 400  # no PIN sent
+        ok = rig.client.post("/api/approve/a", headers=HDR, json={"pin": "4321"})
+        assert ok.status_code == 200 and fake.approvals == ["a"]
+        # approved and loaded (auto-load), but nothing moved: Start is still a separate press
+        assert rig.agent.state.loaded is not None and rig.agent.state.run_state == "idle"
+        assert not [e for e in rig.sim.state.executed if e[0] == "line"]
+        text = " | ".join(rec.getMessage() for rec in caplog.records)
+        assert "approve" in text and "4321" not in text and "0000" not in text
+    finally:
+        rig.machine.close()
+
+
+def test_kiosk_approval_needs_a_configured_pin(fake: FakeSupabase) -> None:
+    fake.require_approval = True
+    fake.add_job("a")
+    rig = pin_rig(fake, pin=None)
+    try:
+        assert rig.agent.snapshot()["approval_pin_set"] is False
+        r = rig.client.post("/api/approve/a", headers=HDR, json={"pin": "1234"})
+        assert r.status_code == 409 and "website" in r.json()["error"]
+        assert fake.approvals == []
+    finally:
+        rig.machine.close()

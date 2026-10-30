@@ -20,6 +20,7 @@ import { replaceEditedJob } from "@/lib/jobEdit";
 import { afterUpdateUrl } from "@/lib/jobEditModel";
 import { tellKiosk } from "@/lib/kioskEmbed";
 import { useSession } from "@/lib/sessionStore";
+import { jobSettings } from "@/lib/jobSettings";
 
 /** Measured bed (kiosk "Initialize bed") or the built-in size. */
 const bedRect = () => ({ width: currentBed().width, height: currentBed().height });
@@ -188,7 +189,13 @@ export async function queueJob(ask: (dup: DuplicateJob) => Promise<DuplicateChoi
   try {
     const queued = await submitJob(
       job,
-      { designId: scene.id, designName: name, materialId: scene.materialId, estimatedSeconds: Math.round(estimateJob(job, currentProfile()).totalSeconds) },
+      {
+        designId: scene.id,
+        designName: name,
+        materialId: scene.materialId,
+        estimatedSeconds: Math.round(estimateJob(job, currentProfile()).totalSeconds),
+        settings: jobSettings(scene.objects, scene.operations, job),
+      },
       { replaceJobId, thumbnail: await renderThumbnail(scene, { width: 720, height: 480 }).catch(() => null) },
     );
     const link = { href: "/queue", label: "See the queue" };
@@ -246,6 +253,7 @@ export async function updateEditedJob(): Promise<string[]> {
       name,
       estSeconds: Math.round(estimateJob(job, currentProfile()).totalSeconds),
       thumbnail: await renderThumbnail(scene, { width: 720, height: 480 }).catch(() => null),
+      settings: jobSettings(scene.objects, scene.operations, job),
     });
     // In the kiosk's Edit tab: the kiosk loads the new copy and reopens it here.
     if (ctx.embedded) tellKiosk({ type: "lasersaur:saved", jobId: newId });

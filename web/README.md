@@ -39,8 +39,8 @@ and sends signed-out visitors to `/login?next=…`.
 |---|---|---|
 | `/login` | everyone | Email → code sign-in |
 | `/` | signed in | Design editor. Save/My designs, Queue job, Download job |
-| `/queue` | signed in | Live laser status (offline if no heartbeat for 30 s, door/chiller, loaded job), the queue oldest-first with progress, my recent jobs with failure reasons. Cancel (queued/loaded) / Stop (running/paused) on own jobs; teachers on any job |
-| `/admin` | teachers | Material presets (edit all fields, add, hide, reorder) and users' roles; **Add a teacher** by email (promotes an existing account, or an invite in `role_invites` that applies on first sign-in). Link hidden for others; RLS enforces it |
+| `/queue` | signed in | Live laser status (offline if no heartbeat for 30 s, door/chiller, loaded job), the queue oldest-first with progress, my recent jobs with failure reasons. Cancel (queued/loaded) / Stop (running/paused) on own jobs; teachers on any job. Teachers also **reorder** waiting jobs (drag the grip, the arrow buttons, or ↑/↓ on the grip; `move_queued_job()` puts the job between its new neighbours) and, when the laser requires approval, **Approve** / **Reject** (canceled with the note "Not approved by …"). Everyone sees "Waiting for teacher approval" on jobs that still need it |
+| `/admin` | teachers | Material presets (edit all fields, add, hide, reorder) and users' roles; **Add a teacher** by email (promotes an existing account, or an invite in `role_invites` that applies on first sign-in); **Job log** (every run: when, who, job, material, settings, result, duration; filter by person and dates; CSV); **Laser**: "Require teacher approval before cutting" (`machines.require_approval`). Link hidden for others; RLS enforces it |
 | `/kiosk-edit?job=<uuid>` | the laser kiosk only (framed) | The same job editor inside the kiosk's **Edit** tab. Public path (no cookie: a framed site gets none); it signs in with the laser PC's session that the kiosk posts to it (`lib/kioskEmbed.ts` checks the sender is `http://127.0.0.1:8765` or `http://localhost:8765`), kept in memory. **Save changes** = Update job, then tells the kiosk the new id instead of navigating. Only those kiosk origins may frame it (`next.config.ts`); all other pages send `frame-ancestors 'none'` |
 | `/edit?job=<uuid>[&from=kiosk]` | job owner, laser PC, teachers | Open a **waiting** job in the full editor and change it (steps, order, design). **Update job** uploads the new job file (+ thumbnail) to the signed-in user's folders and swaps it in, keeping the original's place in line: the owner via `replace_queued_job`, the laser PC (`machine`) or a teacher via `staff_replace_job` (keeps the original owner, design and material; note "Edited at the laser"). The student's saved design is never changed. With `from=kiosk` it returns to the kiosk (`KIOSK_BASE` in `lib/jobEditModel.ts`, `http://127.0.0.1:8765/?load=<new id>`), otherwise to `/queue`. Jobs with a saved design open that design; others are rebuilt from the job file (`lib/job/rebuild.ts`) |
 
@@ -81,6 +81,8 @@ bar shows "Bed measured <date>". Otherwise it uses the built-in 1220 × 610 mm (
 | Materials | `materials` table (`slug` = editor material id, `settings` = `{cut, score, engrave, image}`); built-ins in `lib/materials.ts` are only a fallback (with a notice) |
 | Designs | Row in `designs` (metadata) + scene JSON in Storage `designs/<uid>/<id>.json` + thumbnail `designs/<uid>/<id>.png`. A local auto-draft in localStorage guards against crashes |
 | Jobs | Job JSON uploaded to Storage `jobs/<uid>/<id>.json` first, then the `jobs` row inserted (status `queued`). If the student already has an active job with the same name they choose **Replace** (`replace_queued_job()` cancels the old one and the new one takes its place in line) or **keep both** as "Name v2" |
+| Approval | `machines.require_approval` (teachers switch it). `jobs.approved_at/approved_by` are stamped by triggers: jobs queued by a teacher or the laser PC are approved, students' are not (whatever the insert says); a student's re-send needs approval again; a teacher's `staff_replace_job` edit is approved, the laser's is not. `set_job_approval()` / `reject_job()` for teachers and the laser PC. Approval only allows a job to be started at the laser; it never starts anything |
+| Job log | `job_log`, written only by the `log_job_run` trigger when a run that started ends (done, failed, canceled, or stopped and put back in line). Snapshots of person, job name, material, `jobs.settings` (steps summary from `lib/jobSettings.ts`, sent with the job), times and approver; kept when the job is deleted. Teachers read all rows, others their own; nobody writes |
 | Live updates | Realtime on `jobs` and `machines`, with polling fallback |
 
 ## Layout
@@ -92,10 +94,11 @@ bar shows "Bed measured <date>". Otherwise it uses the built-in 1220 × 610 mm (
 | `lib/job/` | `buildJob(scene, operations)`, `validateJob`, `estimateJob`; `bakeImage.ts` is browser-only. |
 | `lib/operations.ts` | Colour/image → step rows, default order engrave → score → cut. |
 | `lib/supabase/` | Browser client, env, and the proxy's session refresh. |
-| `lib/auth.ts`, `lib/materials.ts`, `lib/storage.ts`, `lib/queue.ts`, `lib/admin.ts` | The **only** modules that talk to Supabase. UI components call these. |
+| `lib/auth.ts`, `lib/materials.ts`, `lib/storage.ts`, `lib/queue.ts`, `lib/admin.ts`, `lib/jobLog.ts` | The **only** modules that talk to Supabase. UI components call these. |
 | `lib/sceneTree.ts` | Groups: group/ungroup, editing inside a group, re-fitting group boxes. Pure; keeps every leaf's bed position exact. |
 | `lib/jobEditModel.ts`, `lib/jobEdit.ts`, `lib/job/rebuild.ts` | Editing a waiting job: pure rules (who may, which RPC, kiosk URLs), the Supabase calls, and job → scene rebuild. |
-| `lib/queueModel.ts` | Pure job/machine logic (row mapping, which buttons show, heartbeat → offline). |
+| `lib/queueModel.ts` | Pure job/machine logic (row mapping, which buttons show, heartbeat → offline, approval, reorder targets). |
+| `lib/jobSettings.ts`, `lib/jobLogModel.ts`, `lib/jobLog.ts` | Steps summary stored with each job; job log rows, filters and CSV (pure); and the log query. |
 | `lib/editor/` | Zustand stores (scene + undo history, viewport, preview), selection transforms, thumbnails. |
 | `components/` | `editor/` (Fabric canvas in `canvas/`), `queue/`, `admin/`, `auth/`, `app/` (header, nav). |
 

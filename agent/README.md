@@ -45,7 +45,7 @@ git-ignored and layered on top of the defaults; start from `profile.local.exampl
 | `bed_init_overrun_mm`, `bed_margin_mm` | 20, 2 | How far past the nominal bed to creep looking for X2/Y2 (was 100: kept small so a failed switch stops close to the edge); how much to keep clear of them. |
 | `kiosk.browser_profile_dir` | `kiosk-browser` | The kiosk's own Edge profile (relative to `agent/`); ✕ Close ends only that Edge. |
 | `web_url` | `https://greenhill-laser.vercel.app` | The web app, framed by the **Edit** tab. |
-| `firmware_pin` | unset | Teacher PIN for the kiosk's firmware update. **Only in `profile.local.json`.** Unset = firmware updates disabled. |
+| `firmware_pin` | unset | Teacher PIN for the kiosk's firmware update and for **Approve** on the kiosk. **Only in `profile.local.json`.** Unset = firmware updates and kiosk approval disabled. |
 | `kiosk.port` | 8765 | Kiosk is always on 127.0.0.1. |
 | `kiosk.start_keys` | `[]` | `KeyboardEvent.code` values that press Start. Off by default: Start is the on-screen button only. Set `["F13"]` for a USB arcade button. |
 | `job_source.type` | `folder` | `folder` (a USB stick / shared-drive folder) or `supabase` (the web app's queue). |
@@ -85,6 +85,15 @@ at the kiosk, through the same checks.
   reachable* and the web queue carries on; jobs reappear when the drive comes back.
 - When the agent runs as a scheduled task or service, a mapped drive letter may not exist for
   that account: use the UNC path (`\\server\share\LaserJobs`) instead.
+
+**Teacher approval.** When a teacher turns on "Require teacher approval" (website, Teacher
+area → Laser), students' jobs show **Needs teacher approval** on the kiosk and are skipped by
+auto-load; Load and Start refuse them with that message. Start re-checks approval just before
+running (like cancel), and a job whose approval is taken back while it waits loaded goes back
+in line. A teacher approves on the website, or on the kiosk with **✓ Approve** and the teacher
+PIN (`firmware_pin`, checked by the agent with the same lockout as firmware updates, never
+logged). Without a PIN, kiosk approval is unavailable and says so. Approving never starts a
+cut: Start is still pressed at the machine. Folder jobs never need approval.
 
 ### Initialize bed (measured bed size)
 

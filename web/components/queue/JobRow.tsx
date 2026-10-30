@@ -1,13 +1,14 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type PointerEvent as ReactPointerEvent } from "react";
 import { formatDuration } from "@/lib/job";
-import { deleteJob, jobAction } from "@/lib/queue";
+import { deleteJob, jobAction, rejectJob, setJobApproval } from "@/lib/queue";
 import { availableAction, canDelete, STATUS_LABEL, type JobStatus, type QueueJob } from "@/lib/queueModel";
 import Link from "next/link";
 import type { Role } from "@/lib/auth";
 import { canEditJob } from "@/lib/jobEditModel";
 import { Button } from "../ui/Button";
+import { Icon } from "../ui/Icon";
 import { SwipeToDelete } from "./SwipeToDelete";
 import { ThumbPreview } from "./ThumbPreview";
 
@@ -28,11 +29,31 @@ interface Props {
   thumbUrl: string | null;
   /** Archive tiles show when the job finished instead of when it was queued. */
   archived?: boolean;
+  /** The laser requires approval and this job hasn't got it yet. */
+  needsApproval?: boolean;
+  /** Approved, on a laser that requires approval (teachers may take it back). */
+  approved?: boolean;
+  /** Teachers: drag handle and move buttons for a waiting job. */
+  reorder?: ReorderControls;
   onChanged(): void;
 }
 
+export interface ReorderControls {
+  index: number;
+  count: number;
+  dragging: boolean;
+  /** Vertical shift while a drag is in progress (px). */
+  offset: number;
+  animate: boolean;
+  onGripDown(e: ReactPointerEvent<HTMLElement>): void;
+  onGripMove(e: ReactPointerEvent<HTMLElement>): void;
+  onGripUp(): void;
+  onGripCancel(): void;
+  onMove(delta: -1 | 1): void;
+}
+
 /** One job tile: thumbnail, details, Cancel/Stop, and swipe left to delete. */
-export function JobRow({ job, position, viewer, thumbUrl, archived, onChanged }: Props) {
+export function JobRow({ job, position, viewer, thumbUrl, archived, needsApproval, approved, reorder, onChanged }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const action = viewer ? availableAction(job, viewer) : null;
@@ -72,12 +93,57 @@ export function JobRow({ job, position, viewer, thumbUrl, archived, onChanged }:
     }
   };
 
+  /** Approve, take back, or reject (teachers). Approval never starts anything: Start is at the laser. */
+  const review = async (what: "approve" | "unapprove" | "reject") => {
+    if (what === "reject" && !confirm(`Reject “${job.name}”? It will be removed from the queue with the note “Not approved”.`)) return;
+    setBusy(true);
+    setError(null);
+    try {
+      if (what === "reject") await rejectJob(job.id);
+      else await setJobApproval(job.id, what === "approve");
+      onChanged();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const teacher = !!viewer?.isTeacher && !archived;
+
   const when = archived && job.finishedAt ? job.finishedAt : job.queuedAt;
   return (
-    <li>
+    <li
+      data-movable={reorder ? job.id : undefined}
+      style={
+        reorder
+          ? { transform: `translateY(${reorder.offset}px)`, transition: reorder.animate ? "transform 150ms ease" : "none", zIndex: reorder.dragging ? 10 : undefined, position: "relative" }
+          : undefined
+      }
+      className={reorder?.dragging ? "rounded-xl shadow-xl" : undefined}
+    >
       <SwipeToDelete enabled={canDelete(job, viewer)} onDelete={() => void remove()} label={job.name}>
     <div className={`rounded-xl bg-white p-3 ring-1 ${mineToo ? "ring-teal-300" : "ring-stone-200"}`} tabIndex={canDelete(job, viewer) ? 0 : undefined}>
       <div className="flex flex-wrap items-center gap-3">
+        {reorder && (
+          <button
+            type="button"
+            title="Drag to move in the queue (or use the arrow keys)"
+            aria-label={`Move “${job.name}”, place ${reorder.index + 1} of ${reorder.count} waiting. Drag, or press the up or down arrow key.`}
+            onPointerDown={reorder.onGripDown}
+            onPointerMove={reorder.onGripMove}
+            onPointerUp={reorder.onGripUp}
+            onPointerCancel={reorder.onGripCancel}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+                e.preventDefault();
+                reorder.onMove(e.key === "ArrowUp" ? -1 : 1);
+              }
+            }}
+            className={`-m-1 touch-none select-none rounded-md p-1 outline-none focus-visible:ring-2 focus-visible:ring-teal-600 ${reorder.dragging ? "cursor-grabbing" : "cursor-grab hover:bg-stone-100"}`}
+          >
+            <Icon name="grip" className="h-5 w-5 text-stone-400" />
+          </button>
+        )}
         {position !== undefined && <span className="grid h-7 w-7 place-items-center rounded-full bg-stone-100 text-xs font-bold text-stone-600">{position}</span>}
         <ThumbPreview url={thumbUrl} name={job.name} />
         <div className="min-w-0 flex-1">
@@ -92,9 +158,38 @@ export function JobRow({ job, position, viewer, thumbUrl, archived, onChanged }:
             {` · ${archived ? "finished " : ""}${new Date(when).toLocaleString([], { dateStyle: "short", timeStyle: "short" })}`}
           </p>
         </div>
+        {needsApproval && (
+          <span className="rounded-full bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-900" title="A teacher has to approve this job before it can be started at the laser.">
+            Waiting for teacher approval
+          </span>
+        )}
+        {approved && !archived && (
+          <span className="rounded-full bg-teal-50 px-2.5 py-1 text-xs font-semibold text-teal-800 ring-1 ring-teal-200">Approved</span>
+        )}
         <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${PILL[job.status]}`}>
           {job.stopRequested && showProgress ? "Stopping…" : STATUS_LABEL[job.status]}
         </span>
+        {teacher && needsApproval && (
+          <>
+            <Button size="sm" variant="primary" icon="check" disabled={busy} onClick={() => void review("approve")} title="Allow this job to be started at the laser">
+              Approve
+            </Button>
+            <Button size="sm" variant="danger" disabled={busy} onClick={() => void review("reject")}>
+              Reject
+            </Button>
+          </>
+        )}
+        {teacher && approved && (job.status === "queued" || job.status === "loaded") && (
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => void review("unapprove")} title="It will need approval again before it can be cut">
+            Take back approval
+          </Button>
+        )}
+        {reorder && (
+          <span className="flex gap-0.5">
+            <Button size="sm" variant="ghost" icon="chevronDown" className="rotate-180" label={`Move “${job.name}” up`} disabled={reorder.index === 0} onClick={() => reorder.onMove(-1)} />
+            <Button size="sm" variant="ghost" icon="chevronDown" label={`Move “${job.name}” down`} disabled={reorder.index === reorder.count - 1} onClick={() => reorder.onMove(1)} />
+          </span>
+        )}
         {editable && (
           <Link
             href={`/edit?job=${job.id}`}

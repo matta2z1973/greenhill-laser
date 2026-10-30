@@ -141,6 +141,15 @@ def create_app(agent: Agent) -> FastAPI:
             return JSONResponse({"ok": False, "error": "send version and pin"}, status_code=400)
         return act(agent.flash_firmware, version, pin, log_args=(version,))
 
+    @app.post("/api/approve/{job_id}")
+    async def approve(job_id: str, request: Request) -> JSONResponse:
+        # teacher PIN in the body, never the URL or the log; approval never starts a cut
+        try:
+            pin = str((await request.json())["pin"])
+        except Exception:
+            return JSONResponse({"ok": False, "error": "send the teacher PIN"}, status_code=400)
+        return act(agent.approve, job_id, pin, log_args=(job_id,))
+
     @app.post("/api/jog")
     def jog(dx: float = 0.0, dy: float = 0.0) -> JSONResponse:
         return act(agent.jog, dx, dy)

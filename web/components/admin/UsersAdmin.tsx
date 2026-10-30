@@ -7,7 +7,7 @@ import { Button } from "../ui/Button";
 
 const ROLE_HELP: Record<Role, string> = {
   student: "Can design, queue and cancel/stop their own jobs.",
-  teacher: "Can also edit materials, manage roles and cancel/stop anyone's job.",
+  teacher: "Can also edit materials, manage roles, approve and reorder jobs, read the job log and cancel/stop anyone's job.",
   machine: "Only for the laser PC's agent account.",
 };
 

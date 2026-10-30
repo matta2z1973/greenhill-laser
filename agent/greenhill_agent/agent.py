@@ -31,6 +31,11 @@ from .ops import Absolute, Move, SetFeedrate, SetIntensity
 from .profile import AGENT_DIR, MachineProfile
 
 REPLACED_NOTE = "Replaced by an edited copy"  # set by public.staff_replace_job
+# Teacher approval (machines.require_approval): approval only *allows* a job to be started here.
+NEEDS_APPROVAL = ("Needs teacher approval: a teacher must approve this job (on the website, or "
+                  "here with the teacher PIN) before it can be cut")
+NO_APPROVAL_PIN = ("Approving at the laser needs a teacher PIN, and none is set (firmware_pin in "
+                   "profile.local.json). A teacher can approve it on the website instead.")
 PIN_MAX_FAILURES = 5  # wrong firmware PINs allowed per PIN_WINDOW seconds
 PIN_WINDOW = 300.0
 RESTORE_VERSION = "18.07"
@@ -85,6 +90,7 @@ class LoadedJob:
     job: dict[str, Any] = field(default_factory=dict)  # the greenhill-job as compiled (maybe shifted)
     original: dict[str, Any] = field(default_factory=dict)  # as received, to refit after Initialize bed
     traced: bool = False  # a Trace boundary finished since it was loaded (or last refit)
+    needs_approval: bool = False  # approval was taken back (or switched on) after loading
 
     @property
     def needs_trace(self) -> bool:
@@ -536,7 +542,7 @@ class Agent:
                  "submitted_at": q.submitted_at.isoformat() if q.submitted_at else None,
                  "est_seconds": q.est_seconds, "est_time": format_duration(q.est_seconds)
                  if q.est_seconds else None, "material": q.material, "note": q.note,
-                 "error": self.state.failed_loads.get(q.id)}
+                 "error": self.state.failed_loads.get(q.id), "needs_approval": q.needs_approval}
                 for q in queued
             ]
             for q in self._queue_cache:
@@ -552,9 +558,15 @@ class Agent:
                     self._say(f'"{loaded.compiled.name}" was replaced by an edited copy')
                 else:
                     self._say(f'"{loaded.compiled.name}" was canceled from the web app')
+            elif loaded is not None and flags.needs_approval:
+                # approval taken back (or switched on) while it waited here: back in line
+                self._quietly(self.source.release, loaded.id)
+                self.state.loaded = None
+                self._say(f'"{loaded.compiled.name}" needs a teacher\'s approval before it can be cut',
+                          "warning")
             if self.auto_load and self.state.loaded is None and self.state.run_state == "idle":
                 for q in queued:
-                    if q.id not in self.state.failed_loads:
+                    if q.id not in self.state.failed_loads and not q.needs_approval:
                         try:
                             self.load(q.id)
                         except AgentError:
@@ -566,6 +578,8 @@ class Agent:
         with self.lock:
             if self.state.run_state != "idle":
                 raise AgentError("Cannot change jobs while one is running")
+            if self._approval_needed(job_id):
+                raise AgentError(NEEDS_APPROVAL)
             if self.state.loaded is not None:
                 self.unload()
             try:
@@ -603,6 +617,15 @@ class Agent:
             else:
                 self._say(f'Loaded "{name}"')
             self.source.report_progress(job_id, "loaded", 0.0)
+
+    def _approval_needed(self, job_id: str) -> bool:
+        """Ask the queue now (the cached tile may be a poll old: a teacher may just have
+        approved it on the website); if the queue can't be reached, trust the cached tile."""
+        try:
+            return self.source.remote_flags(job_id).needs_approval
+        except JobSourceError:
+            entry = next((q for q in self._queue_cache if q["id"] == job_id), {})
+            return bool(entry.get("needs_approval"))
 
     def _queue_entry(self, job_id: str) -> dict[str, Any]:
         """The queue tile for a job (fetching the queue if it's new, e.g. back from the editor)."""
@@ -741,6 +764,8 @@ class Agent:
                 why.append("No job loaded")
             elif loaded.too_big:
                 why.append(loaded.too_big)
+            elif loaded.needs_approval:
+                why.append(NEEDS_APPROVAL)
             elif loaded.needs_trace:
                 why.append("This job was moved to fit the bed. Press Trace boundary to check it "
                            "is still on your material.")
@@ -764,9 +789,13 @@ class Agent:
             loaded = self.state.loaded
             assert loaded is not None
             self._last_motion = "job"
-            if self._remote_flags(loaded.id).canceled:
+            flags = self._remote_flags(loaded.id)
+            if flags.canceled:
                 self.state.loaded = None
                 raise AgentError(f'"{loaded.compiled.name}" was canceled from the web app')
+            if flags.needs_approval:  # taken back on the website since the last poll
+                loaded.needs_approval = True
+                raise AgentError("Cannot start: " + NEEDS_APPROVAL)
             self.machine.run(loaded.compiled.ops)
             log.info("job started: %s %r", loaded.id, loaded.compiled.name)
             self._safety = None
@@ -927,6 +956,24 @@ class Agent:
         except JobSourceError as e:
             raise AgentError(str(e)) from e
         self.refresh_queue()
+
+    def approve(self, job_id: str, pin: str) -> None:
+        """Kiosk "Approve": a teacher types the PIN here (checked locally, never logged), then
+        the job is approved in the queue. It still only starts when someone presses Start."""
+        with self.lock:
+            if not self.profile.firmware_pin:
+                raise AgentError(NO_APPROVAL_PIN)
+            self._check_pin(pin)
+        try:
+            self.source.approve(job_id)
+        except JobSourceError as e:
+            raise AgentError(str(e)) from e
+        self.refresh_queue()
+        with self.lock:
+            loaded = self.state.loaded
+            if loaded is not None and loaded.id == job_id:
+                loaded.needs_approval = False
+            self._say("Job approved. Press START when the material is in place.")
 
     def requeue(self, job_id: str, load: bool = False) -> None:
         """Put an archived job back at the end of the queue (and optionally load it)."""
@@ -1514,6 +1561,7 @@ class Agent:
                 "message_is_warning": self.state.message_is_warning,
                 "can_edit": self.source.supports_editing,
                 "source_note": self.source.status_note(),  # e.g. shared drive not reachable
+                "approval_pin_set": bool(self.profile.firmware_pin),
                 "firmware": self.firmware_snapshot(st),
                 # lit while the firmware reports the switch pressed (limit flags in every
                 # status frame; after a limit stop the tripped one stays lit until cleared)

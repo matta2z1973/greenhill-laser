@@ -40,6 +40,8 @@ class QueuedJob:
     material: str | None = None
     note: str | None = None  # e.g. why its last run was stopped
     position: datetime | None = None  # sort key for the queue; defaults to submitted_at
+    # the laser requires a teacher's approval and this job hasn't got it: don't load or start
+    needs_approval: bool = False
 
 
 @dataclass(frozen=True)
@@ -67,6 +69,7 @@ class RemoteFlags:
     canceled: bool = False
     stop_requested: bool = False
     note: str | None = None  # e.g. "Replaced by an edited copy" on a canceled job
+    needs_approval: bool = False  # approval required and missing (or taken back)
 
 
 class JobSource(ABC):
@@ -108,6 +111,11 @@ class JobSource(ABC):
     def remote_flags(self, job_id: str) -> RemoteFlags:
         """Cancel/stop requests made from the web for a claimed job."""
         return RemoteFlags()
+
+    def approve(self, job_id: str) -> None:
+        """A teacher approved a waiting job (at the kiosk, after the PIN). Approval only allows
+        the job to be started here; it never starts anything."""
+        raise JobSourceError("Jobs from this queue don't need approval")
 
     def heartbeat(self, snapshot: dict[str, Any]) -> None:
         """Publish machine status so the web app can show it. Optional."""
@@ -677,6 +685,10 @@ class CombinedJobSource(JobSource):
         src, inner = self._route(job_id)
         return src.remote_flags(inner)
 
+    def approve(self, job_id: str) -> None:
+        src, inner = self._route(job_id)
+        src.approve(inner)
+
     def requeue_stopped(self, job_id: str, note: str) -> None:
         src, inner = self._route(job_id)
         src.requeue_stopped(inner, note)
@@ -844,12 +856,20 @@ class SupabaseJobSource(JobSource):
     def _now() -> str:
         return datetime.now(timezone.utc).isoformat()
 
+    # the laser's approval setting comes embedded with each job row (jobs.machine_id -> machines)
+    _APPROVAL_COLUMNS = "approved_at,machine:machines(require_approval)"
+
+    @staticmethod
+    def _needs_approval(row: dict[str, Any]) -> bool:
+        return bool((row.get("machine") or {}).get("require_approval")) and not row.get("approved_at")
+
     # ------------------------------------------------------------------ JobSource
 
     def list_queued(self) -> list[QueuedJob]:
         r = self._request("GET", "/rest/v1/jobs", params={
             "select": "id,name,queued_at,queue_position,est_seconds,error,note,"
-                      "owner:profiles(email,full_name),material:materials(name)",
+                      "owner:profiles(email,full_name),material:materials(name),"
+                      + self._APPROVAL_COLUMNS,
             "machine_id": f"eq.{self.machine_id}", "status": "eq.queued",
             "order": "queue_position.asc,queued_at.asc"})
         out = []
@@ -863,7 +883,8 @@ class SupabaseJobSource(JobSource):
                 material=(row.get("material") or {}).get("name"),
                 # jobs.note ("Edited at the laser") and the last run's stop note (in error)
                 note=" · ".join(n for n in (row.get("note"), row.get("error")) if n) or None,
-                position=datetime.fromisoformat(row["queue_position"]) if row.get("queue_position") else None))
+                position=datetime.fromisoformat(row["queue_position"]) if row.get("queue_position") else None,
+                needs_approval=self._needs_approval(row)))
         return out
 
     def claim(self, job_id: str) -> dict[str, Any]:
@@ -902,13 +923,18 @@ class SupabaseJobSource(JobSource):
 
     def remote_flags(self, job_id: str) -> RemoteFlags:
         r = self._request("GET", "/rest/v1/jobs", params={
-            "select": "status,stop_requested,note", "id": f"eq.{job_id}"})
+            "select": "status,stop_requested,note," + self._APPROVAL_COLUMNS, "id": f"eq.{job_id}"})
         rows = r.json()
         if not rows:
             return RemoteFlags(canceled=True)  # deleted by a teacher
         return RemoteFlags(canceled=rows[0]["status"] == "canceled",
                            stop_requested=bool(rows[0]["stop_requested"]),
-                           note=rows[0].get("note"))
+                           note=rows[0].get("note"),
+                           needs_approval=self._needs_approval(rows[0]))
+
+    def approve(self, job_id: str) -> None:
+        # public.set_job_approval: the machine account may call it; the kiosk checked the PIN
+        self._request("POST", "/rest/v1/rpc/set_job_approval", json={"job": job_id, "approved": True})
 
     def requeue_stopped(self, job_id: str, note: str) -> None:
         self._started.discard(job_id)

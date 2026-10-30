@@ -4,6 +4,7 @@
  * Nothing here can start a cut — the new copy is just "queued".
  */
 import type { GreenhillJob } from "./job/types";
+import type { JobSettings } from "./jobSettings";
 import { sceneFromJob } from "./job/rebuild";
 import { friendlyReplaceError, isWaiting, replaceVia, type Viewer } from "./jobEditModel";
 import { DEFAULT_MATERIAL_ID } from "./materials";
@@ -103,7 +104,7 @@ export async function replaceEditedJob(
   original: EditableJob,
   edited: GreenhillJob,
   viewer: Viewer,
-  extras: { name: string; estSeconds: number | null; thumbnail: Blob | null },
+  extras: { name: string; estSeconds: number | null; thumbnail: Blob | null; settings?: JobSettings | null },
 ): Promise<string> {
   const via = replaceVia(viewer, original.ownerId);
   if (!via) throw new Error("Only the job's owner, the laser PC or a teacher can change this job.");
@@ -129,6 +130,7 @@ export async function replaceEditedJob(
       new_name: extras.name,
       new_est_seconds: extras.estSeconds,
       new_thumbnail_path: hasThumb ? thumbPath : null,
+      new_settings: extras.settings ?? null,
     });
     if (error) {
       await cleanup();
@@ -138,7 +140,7 @@ export async function replaceEditedJob(
   }
 
   // Owner: queue the new copy as their own job, then let it take the old one's place.
-  const row = buildJobRow({ id, uid, name: extras.name, designId: original.designId, materialId: original.materialId, estSeconds: extras.estSeconds, hasThumbnail: hasThumb });
+  const row = buildJobRow({ id, uid, name: extras.name, designId: original.designId, materialId: original.materialId, estSeconds: extras.estSeconds, hasThumbnail: hasThumb, settings: extras.settings });
   const ins = await sb.from("jobs").insert(row);
   if (ins.error) {
     await cleanup();

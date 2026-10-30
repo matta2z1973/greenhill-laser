@@ -3,6 +3,7 @@
  * There is intentionally no function that starts a job: cuts start only at the machine.
  */
 import type { GreenhillJob } from "./job/types";
+import type { JobSettings } from "./jobSettings";
 import { bedFromMachine, type BedSize } from "./machine";
 import { materialUuid } from "./materials";
 import {
@@ -35,6 +36,8 @@ export interface DesignMeta {
   materialId: string;
   /** Rough time from the preview estimate, seconds. */
   estimatedSeconds?: number;
+  /** Steps summary for the job log (lib/jobSettings.ts). */
+  settings?: JobSettings | null;
 }
 
 export interface QueuedJob {
@@ -51,7 +54,7 @@ export interface DuplicateJob {
 }
 
 const JOB_COLUMNS =
-  "id, name, owner_id, est_seconds, status, progress, stop_requested, error, queued_at, started_at, finished_at, thumbnail_path, job_path, queue_position, note, owner:profiles(full_name, email), material:materials(name)";
+  "id, name, owner_id, est_seconds, status, progress, stop_requested, error, queued_at, started_at, finished_at, thumbnail_path, job_path, queue_position, note, approved_at, owner:profiles(full_name, email), material:materials(name)";
 const THUMBS = "job-thumbs";
 export const MACHINE_ID = "lasersaur";
 
@@ -88,7 +91,7 @@ export async function submitJob(job: GreenhillJob, meta: DesignMeta, opts: { rep
   // A missing thumbnail is fine: the queue shows a placeholder and the kiosk draws its own.
   const hasThumbnail = !!opts.thumbnail &&
     !(await sb.storage.from(THUMBS).upload(jobThumbPath(uid, id), opts.thumbnail, { contentType: "image/png", upsert: false })).error;
-  const row = buildJobRow({ id, uid, name: meta.designName || job.name, designId, materialId, estSeconds: meta.estimatedSeconds ?? null, hasThumbnail });
+  const row = buildJobRow({ id, uid, name: meta.designName || job.name, designId, materialId, estSeconds: meta.estimatedSeconds ?? null, hasThumbnail, settings: meta.settings });
   const { error } = await sb.from("jobs").insert(row);
   if (error) {
     await sb.storage.from("jobs").remove([path]); // don't leave an orphan file behind
@@ -183,7 +186,7 @@ export async function getBedSize(): Promise<BedSize> {
 }
 
 export async function getMachine(): Promise<MachineView> {
-  const { data, error } = await getSupabase().from("machines").select("id, name, status, current_job_id, last_seen").eq("id", MACHINE_ID).maybeSingle();
+  const { data, error } = await getSupabase().from("machines").select("id, name, status, current_job_id, last_seen, require_approval").eq("id", MACHINE_ID).maybeSingle();
   if (error) throw new Error(friendlyQueueError(error.message, "The laser's status couldn't be loaded."));
   return deriveMachine(data as MachineRow | null);
 }
@@ -206,6 +209,34 @@ export async function jobAction(job: QueueJob, action: JobAction, viewer: { id: 
     throw new Error("You can only cancel or stop your own jobs.");
   }
   if (error) throw new Error(friendlyQueueError(error.message, action === "cancel" ? "The job couldn't be canceled." : "The stop request couldn't be sent."));
+}
+
+/**
+ * Approve (or take back the approval of) a waiting job: it may then be started *at the laser*.
+ * This never loads or starts anything. Teachers only (the kiosk uses the same RPC after a PIN).
+ */
+export async function setJobApproval(jobId: string, approved: boolean): Promise<void> {
+  const { error } = await getSupabase().rpc("set_job_approval", { job: jobId, approved });
+  if (error) throw new Error(friendlyQueueError(error.message, approved ? "The job couldn't be approved." : "The approval couldn't be taken back."));
+}
+
+/** Reject a waiting job: it is canceled with the note "Not approved by <teacher>". */
+export async function rejectJob(jobId: string): Promise<void> {
+  const { error } = await getSupabase().rpc("reject_job", { job: jobId });
+  if (error) throw new Error(friendlyQueueError(error.message, "The job couldn't be rejected."));
+}
+
+/** Teachers: move a waiting job to just before `beforeId` (null: the end of the line). */
+export async function moveQueuedJob(jobId: string, beforeId: string | null): Promise<void> {
+  const { error } = await getSupabase().rpc("move_queued_job", { job: jobId, before_job: beforeId });
+  if (error) throw new Error(friendlyQueueError(error.message, "The job couldn't be moved."));
+}
+
+/** Teachers: whether students' jobs on this laser need approval before they can be cut. */
+export async function setRequireApproval(on: boolean): Promise<void> {
+  const { data, error } = await getSupabase().from("machines").update({ require_approval: on }).eq("id", MACHINE_ID).select("id");
+  if (error) throw new Error(friendlyQueueError(error.message, "The setting couldn't be saved."));
+  if (!data?.length) throw new Error("The setting couldn't be saved (only teachers can change it).");
 }
 
 /**

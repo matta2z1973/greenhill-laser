@@ -160,6 +160,22 @@ def test_archive_merges_and_requeue_keeps_the_prefix(tmp_path: Path) -> None:
     assert [q.id for q in src.list_queued()] == ["drive:a.json"]
 
 
+def test_approval_reaches_the_web_queue_only(tmp_path: Path) -> None:
+    class ApprovingWeb(FakeWeb):
+        def approve(self, job_id: str) -> None:
+            self.calls.append(("approve", job_id))
+
+    web = ApprovingWeb([QueuedJob(id="w1", name="web 1", position=at(T0), needs_approval=True)])
+    put(tmp_path, "a.json", JOB, T0 + 5)
+    src = CombinedJobSource(web, watched(tmp_path))
+    assert [(q.id, q.needs_approval) for q in src.list_queued()] == [
+        ("w1", True), ("drive:a.json", False)]
+    src.approve("w1")
+    assert web.calls == [("approve", "w1")]
+    with pytest.raises(JobSourceError):
+        src.approve("drive:a.json")
+
+
 def test_folder_jobs_are_not_editable(tmp_path: Path) -> None:
     src = CombinedJobSource(FakeWeb(), watched(tmp_path))
     assert src.supports_editing

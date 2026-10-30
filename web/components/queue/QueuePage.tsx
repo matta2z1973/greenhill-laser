@@ -1,13 +1,37 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { ARCHIVE_PRESETS, sortQueue, type ArchiveRange, type QueueJob } from "@/lib/queueModel";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { moveQueuedJob } from "@/lib/queue";
+import { dropIndex } from "@/lib/operations";
+import {
+  ARCHIVE_PRESETS,
+  applyWaitingOrder,
+  canMove,
+  moveItem,
+  moveTarget,
+  needsApproval,
+  sortQueue,
+  type ArchiveRange,
+  type QueueJob,
+} from "@/lib/queueModel";
 import { isTeacher, useSession } from "@/lib/sessionStore";
 import { AppHeader } from "../app/AppHeader";
 import { Icon } from "../ui/Icon";
-import { JobRow } from "./JobRow";
+import { JobRow, type ReorderControls } from "./JobRow";
 import { MachineCard } from "./MachineCard";
 import { useQueueData } from "./useQueueData";
+
+interface Drag {
+  from: number;
+  to: number;
+  startY: number;
+  dy: number;
+  /** Midpoints of the waiting tiles and the dragged tile's height, measured at drag start. */
+  mids: number[];
+  height: number;
+}
+
+const GAP = 8; // matches space-y-2
 
 export function QueuePage() {
   const [range, setRange] = useState<ArchiveRange>({ days: 1 });
@@ -19,7 +43,78 @@ export function QueuePage() {
     void load();
   }, [load]);
   const viewer = profile ? { id: profile.id, isTeacher: isTeacher(profile), role: profile.role } : null;
-  const active = queue ? sortQueue(queue) : null;
+  // Teachers reorder waiting jobs; the new order shows at once and the server confirms it.
+  const [pendingOrder, setPendingOrder] = useState<string[] | null>(null);
+  const [drag, setDrag] = useState<Drag | null>(null);
+  const [moveError, setMoveError] = useState<string | null>(null);
+  const [announce, setAnnounce] = useState("");
+  const listRef = useRef<HTMLOListElement>(null);
+  const active = queue ? applyWaitingOrder(sortQueue(queue), pendingOrder) : null;
+  const waiting = active?.filter((j) => canMove(j, viewer)) ?? [];
+
+  const move = async (from: number, to: number) => {
+    const ids = waiting.map((j) => j.id);
+    const target = moveTarget(ids, from, to);
+    if (!target) return;
+    const next = moveItem(ids, from, to);
+    setPendingOrder(next);
+    setMoveError(null);
+    setAnnounce(`${waiting[from].name} moved to place ${next.indexOf(target.jobId) + 1} of ${ids.length} waiting.`);
+    try {
+      await moveQueuedJob(target.jobId, target.beforeId);
+      await refresh();
+    } catch (e) {
+      setMoveError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setPendingOrder(null);
+    }
+  };
+
+  const moveByKey = (i: number, d: -1 | 1) => {
+    const id = waiting[i]?.id;
+    void move(i, i + d);
+    requestAnimationFrame(() => listRef.current?.querySelector<HTMLElement>(`[data-movable="${id}"] button`)?.focus());
+  };
+
+  const startDrag = (i: number, e: ReactPointerEvent<HTMLElement>) => {
+    if (e.button !== 0) return;
+    const tiles = Array.from(listRef.current?.querySelectorAll("[data-movable]") ?? []).map((el) => el.getBoundingClientRect());
+    if (!tiles[i]) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setDrag({ from: i, to: i, startY: e.clientY, dy: 0, mids: tiles.map((r) => r.top + r.height / 2), height: tiles[i].height });
+  };
+  const moveDrag = (e: ReactPointerEvent<HTMLElement>) => {
+    if (drag) setDrag({ ...drag, dy: e.clientY - drag.startY, to: dropIndex(drag.mids, drag.from, e.clientY) });
+  };
+  const endDrag = () => {
+    if (drag && drag.to !== drag.from) void move(drag.from, drag.to);
+    setDrag(null);
+  };
+  /** How far each waiting tile shifts while another is dragged over it (makes room smoothly). */
+  const offset = (i: number) => {
+    if (!drag) return 0;
+    if (i === drag.from) return drag.dy;
+    const step = drag.height + GAP;
+    if (drag.from < drag.to && i > drag.from && i <= drag.to) return -step;
+    if (drag.from > drag.to && i >= drag.to && i < drag.from) return step;
+    return 0;
+  };
+  const reorderFor = (j: QueueJob): ReorderControls | undefined => {
+    const i = waiting.indexOf(j);
+    if (i < 0 || waiting.length < 2) return undefined;
+    return {
+      index: i,
+      count: waiting.length,
+      dragging: drag?.from === i,
+      offset: offset(i),
+      animate: !!drag && drag.from !== i,
+      onGripDown: (e) => startDrag(i, e),
+      onGripMove: moveDrag,
+      onGripUp: endDrag,
+      onGripCancel: () => setDrag(null),
+      onMove: (d) => moveByKey(i, d),
+    };
+  };
   const finished = archive && onlyMine && viewer ? archive.filter((j) => j.ownerId === viewer.id) : archive;
   const thumb = (j: QueueJob) => (j.thumbnailPath ? (thumbs[j.thumbnailPath] ?? null) : null);
 
@@ -46,12 +141,34 @@ export function QueuePage() {
           ) : active.length === 0 ? (
             <p className="rounded-xl bg-white p-4 text-sm text-stone-500 ring-1 ring-stone-200">Nothing waiting. Queue a design from the editor.</p>
           ) : (
-            <ol className="space-y-2">
+            <ol ref={listRef} className="space-y-2">
               {active.map((j, i) => (
-                <JobRow key={j.id} job={j} position={i + 1} viewer={viewer} thumbUrl={thumb(j)} onChanged={() => void refresh()} />
+                <JobRow
+                  key={j.id}
+                  job={j}
+                  position={i + 1}
+                  viewer={viewer}
+                  thumbUrl={thumb(j)}
+                  needsApproval={needsApproval(j, machine)}
+                  approved={!!machine?.requireApproval && !!j.approvedAt}
+                  reorder={reorderFor(j)}
+                  onChanged={() => void refresh()}
+                />
               ))}
             </ol>
           )}
+          {moveError && <p className="mt-2 rounded-lg bg-red-50 p-2 text-sm text-red-800">{moveError}</p>}
+          {viewer?.isTeacher && waiting.length > 1 && (
+            <p className="mt-2 text-xs text-stone-500">Teachers: drag a waiting job by its grip, or use the arrows, to change the order.</p>
+          )}
+          {machine?.requireApproval && (
+            <p className="mt-2 text-xs text-stone-500">
+              Students&apos; jobs need a teacher&apos;s approval before they can be started at the laser.
+            </p>
+          )}
+          <p className="sr-only" aria-live="polite">
+            {announce}
+          </p>
         </section>
 
         <section>
