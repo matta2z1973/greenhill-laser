@@ -5,6 +5,9 @@ import { baseName, designToObjects, ImportError, importFile, placeOnBed } from "
 import { INSUNITS_MM } from "@/lib/import/dxf";
 import { useDxfUnits, type PendingDxf } from "@/lib/editor/dxfUnitsStore";
 import { useView } from "@/lib/editor/viewStore";
+import { testGrid, type LabelMaker, type TestGridSpec } from "@/lib/testGrid";
+import { getMaterial } from "@/lib/materials";
+import { sortByRank, withOperation } from "@/lib/operations";
 import { buildJob, estimateJob, validateJob, type GreenhillJob } from "@/lib/job";
 import { currentBed, currentProfile } from "@/lib/editor/bedStore";
 import { findMyQueuedCopy, submitJob, type DuplicateJob } from "@/lib/queue";
@@ -80,6 +83,38 @@ export function insertObject(obj: SceneObject) {
   const b = objectsBounds([obj]);
   const placed = placeOnBed([obj], [c[0] - (b.maxX - b.minX) / 2, c[1] - (b.maxY - b.minY) / 2], bed, obj.name);
   useEditor.getState().addObjects(placed.objects);
+}
+
+/** Label maker for test cards; set once the text tool's fonts are available. */
+let testLabels: (() => Promise<LabelMaker | undefined>) | null = null;
+export const setTestLabels = (f: typeof testLabels) => (testLabels = f);
+
+/**
+ * Put a material test card on the bed and fill in each square's step (speed × power), as one
+ * undo step. Labels are scored in their own colour with the material's score settings.
+ */
+export async function addTestGrid(spec: TestGridSpec) {
+  const { scene } = useEditor.getState();
+  const label = testLabels ? await testLabels().catch(() => undefined) : undefined;
+  const { group, settings } = testGrid(spec, scene.objects, label);
+  insertObject(group);
+  const material = getMaterial(scene.materialId, useEditor.getState().materials);
+  const byColor = new Map(settings.map((c) => [c.color, c]));
+  useEditor.getState().commit((s) => ({
+    ...s,
+    operations: sortByRank(
+      s.operations.map((r) => {
+        const c = r.source.kind === "color" ? byColor.get(r.source.color) : undefined;
+        if (!c) return r;
+        const row = withOperation(r, c.operation, material);
+        return c.speed ? { ...row, speed: c.speed, power: c.power, passes: c.passes } : row;
+      }),
+    ),
+    manualOrder: false,
+  }));
+  // Adding the card and setting its steps is one action for the student.
+  useEditor.setState({ past: useEditor.getState().past.slice(0, -1) });
+  useEditor.getState().toast("success", `Added a ${spec.cols} × ${spec.rows} test grid. Each square is its own step with its speed and power filled in.`);
 }
 
 export interface PreparedJob {

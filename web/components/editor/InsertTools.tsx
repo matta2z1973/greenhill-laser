@@ -5,12 +5,14 @@ import { useView } from "@/lib/editor/viewStore";
 import { DEFAULT_SHAPES, SHAPE_LABEL, shapeObject, type ShapeKind } from "@/lib/shapes";
 import { Button } from "../ui/Button";
 import { insertObject, newShapeColor } from "./actions";
+import { TestGridDialog } from "./TestGridDialog";
 
 const KINDS: ShapeKind[] = ["rect", "ellipse", "polygon", "star"];
 
 /** Toolbar: add a basic shape, draw the material outline. */
 export function InsertTools({ disabled }: { disabled?: boolean }) {
   const [open, setOpen] = useState(false);
+  const [testOpen, setTestOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const tool = useView((s) => s.tool);
   const setTool = useView((s) => s.setTool);
@@ -50,6 +52,18 @@ export function InsertTools({ disabled }: { disabled?: boolean }) {
               </button>
             ))}
             <p className="px-3 pb-1 pt-1.5 text-xs text-stone-500">50 mm to start; set the size under Arrange.</p>
+            <div className="my-1 border-t border-stone-100" />
+            <button
+              role="menuitem"
+              type="button"
+              className="block w-full rounded-lg px-3 py-1.5 text-left hover:bg-stone-100"
+              onClick={() => {
+                setOpen(false);
+                setTestOpen(true);
+              }}
+            >
+              Material test grid…
+            </button>
           </div>
         )}
       </div>
@@ -63,6 +77,7 @@ export function InsertTools({ disabled }: { disabled?: boolean }) {
       >
         Material
       </Button>
+      <TestGridDialog open={testOpen} onClose={() => setTestOpen(false)} />
     </>
   );
 }
