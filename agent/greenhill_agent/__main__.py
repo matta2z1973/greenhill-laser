@@ -69,7 +69,8 @@ def build_machine(profile: MachineProfile, simulate: bool):  # -> Machine
 
 
 def build_source(profile: MachineProfile):  # -> JobSource
-    from .jobsource import JobSourceError, LocalFolderJobSource, SupabaseJobSource
+    from .jobsource import (CombinedJobSource, JobSourceError, LocalFolderJobSource,
+                            SupabaseJobSource, WatchedFolderJobSource)
 
     js = profile.job_source
     if js.type == "folder":
@@ -78,10 +79,17 @@ def build_source(profile: MachineProfile):  # -> JobSource
         return LocalFolderJobSource(folder)
     if js.type == "supabase":
         try:
-            return SupabaseJobSource(js.supabase_url, js.supabase_anon_key,
-                                     js.machine_email, js.machine_password, js.machine_id)
+            web = SupabaseJobSource(js.supabase_url, js.supabase_anon_key,
+                                    js.machine_email, js.machine_password, js.machine_id)
         except JobSourceError as e:
             raise SystemExit(str(e)) from e
+        watch = profile.watch_folder()
+        if watch is None:
+            return web
+        # never created or checked here: a network drive may be offline at start-up, and the
+        # agent must come up anyway (the kiosk says the folder isn't reachable)
+        return CombinedJobSource(web, WatchedFolderJobSource(
+            watch, scan_seconds=min(js.poll_seconds, 3.0)))
     raise SystemExit(f"unknown job_source.type {profile.job_source.type!r}")
 
 
@@ -112,8 +120,11 @@ def cmd_run(args: argparse.Namespace) -> int:
     agent.refresh_queue()
     agent.start_background()
     host, port = profile.kiosk.host, profile.kiosk.port
+    jobs = str(getattr(source, "folder", profile.job_source.type))
+    if profile.watch_folder() is not None:
+        jobs += f" + shared drive folder {profile.watch_folder()}"
     print(f"Kiosk: http://{host}:{port}/  (machine: {'SIMULATED' if args.simulate else profile.serial_port or 'auto-detect'};"
-          f" jobs: {getattr(source, 'folder', profile.job_source.type)})")
+          f" jobs: {jobs})")
     try:
         serve(agent, host, port)
     finally:

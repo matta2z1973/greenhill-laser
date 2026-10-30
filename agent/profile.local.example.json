@@ -7,6 +7,7 @@
     "supabase_anon_key": "<anon key from the Supabase dashboard>",
     "machine_email": "<machine account email>",
     "machine_password": "<machine account password>",
-    "folder": "D:\\LaserJobs"
+    "folder": "D:\\LaserJobs",
+    "watch_folder": ""
   }
 }

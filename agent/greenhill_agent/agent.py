@@ -553,7 +553,7 @@ class Agent:
     def edit_url(self, job_id: str) -> str | None:
         """The editor page the kiosk's Edit tab frames (web app queue only; folder jobs have
         no editor). It gets its session from editor_session(), not a sign-in page."""
-        if not self.source.supports_editing:
+        if not self.source.can_edit(job_id):
             return None
         return f"{self.profile.web_url.rstrip('/')}/kiosk-edit?job={quote(job_id, safe='')}"
 
@@ -1362,6 +1362,7 @@ class Agent:
                 and st.connected and st.limit_hit,
                 "message_is_warning": self.state.message_is_warning,
                 "can_edit": self.source.supports_editing,
+                "source_note": self.source.status_note(),  # e.g. shared drive not reachable
                 "firmware": self.firmware_snapshot(st),
                 # lit while the firmware reports the switch pressed (limit flags in every
                 # status frame; after a limit stop the tripped one stays lit until cleared)

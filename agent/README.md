@@ -51,6 +51,7 @@ git-ignored and layered on top of the defaults; start from `profile.local.exampl
 | `job_source.type` | `folder` | `folder` (a USB stick / shared-drive folder) or `supabase` (the web app's queue). |
 | `job_source.folder` | `jobs` | Folder of `*.json` jobs. Relative paths are relative to `agent/`. |
 | `job_source.supabase_url`, `supabase_anon_key`, `machine_email`, `machine_password` | — | Web queue connection. **Only in `profile.local.json`**, never committed. The machine account is a normal sign-in whose role a teacher sets to `machine`. |
+| `job_source.watch_folder` | unset (off) | With `type: supabase`: also show the greenhill-job files in this folder (e.g. `S:\LaserJobs` or `\\server\share\LaserJobs`) in the kiosk queue. See *Shared drive folder* below. |
 
 ### Web queue (`job_source.type = "supabase"`)
 
@@ -59,6 +60,31 @@ queued job atomically, downloads it, and publishes live progress and machine sta
 on the web can **cancel** a waiting job (it is dropped from the kiosk, and Start re-checks just
 before running) or **stop** a running one; they can never start one. If the internet drops,
 running jobs carry on and finish normally; queue updates are retried on the next poll.
+
+### Shared drive folder (`job_source.watch_folder`)
+
+With the web queue, the agent can also watch a folder on the school's shared drive. People save
+a job with the editor's **Download** button (`<name>.greenhill-job.json`) and copy it there; it
+shows up in the kiosk queue with a **Shared drive** tag, merged with web jobs by time (the file's
+modified time, which Explorer keeps when copying). Like every job it only runs after **Start**
+at the kiosk, through the same checks.
+
+```json
+{ "job_source": { "type": "supabase", "watch_folder": "S:\\LaserJobs" } }
+```
+
+- Only `*.json` files that are greenhill-job documents are listed. Anything else is ignored
+  (logged once). A file is only listed once it has been unchanged for 2 s, so a copy still in
+  progress is never loaded half-written.
+- Folder jobs can't be opened in the web editor (no **Edit** button); dragging them in the queue
+  changes the file's modified time, as with a `folder` queue.
+- Finished jobs move to `done/`, failed ones to `failed/` (with `.error.txt`). If the folder is
+  read-only they stay where they are but are hidden from the queue until the agent restarts.
+- The folder is listed in the background and every file operation gives up after 5 s, so a slow
+  or disconnected drive never holds up the machine. The kiosk then says *Shared drive folder not
+  reachable* and the web queue carries on; jobs reappear when the drive comes back.
+- When the agent runs as a scheduled task or service, a mapped drive letter may not exist for
+  that account: use the UNC path (`\\server\share\LaserJobs`) instead.
 
 ### Initialize bed (measured bed size)
 

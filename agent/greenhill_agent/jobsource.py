@@ -2,22 +2,25 @@
 
 `JobSource` is the seam between the agent and the queue. `LocalFolderJobSource`
 works with a USB stick or shared drive; `SupabaseJobSource` is the web app's queue
-(schema in supabase/migrations/).
+(schema in supabase/migrations/). `CombinedJobSource` adds a watched shared-drive folder
+(`WatchedFolderJobSource`) to the web queue.
 """
 
 from __future__ import annotations
 
+import heapq
 import json
 import logging
 import os
 import re
 import shutil
+import threading
 import time
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, TypeVar
 from urllib.parse import quote
 
 import httpx
@@ -146,6 +149,15 @@ class JobSource(ABC):
         """A web session for the kiosk's Edit tab (access_token, refresh_token, expires_in)."""
         raise JobSourceError("This job source has no web editor")
 
+    def can_edit(self, job_id: str) -> bool:
+        """Whether this job can be opened in the web editor (per job: a combined source has
+        web jobs that can and shared-drive files that can't)."""
+        return self.supports_editing
+
+    def status_note(self) -> str | None:
+        """A short problem to show at the kiosk (e.g. an unreachable shared drive), or None."""
+        return None
+
 
 def _in_range(t: datetime | None, since: datetime | None, until: datetime | None) -> bool:
     if t is None:
@@ -227,10 +239,10 @@ class LocalFolderJobSource(JobSource):
     def _move(self, job_id: str, sub: str) -> Path | None:
         src = self._path(job_id)
         dest_dir = self.folder / sub
-        dest_dir.mkdir(exist_ok=True)
         stamp = time.strftime("%Y%m%d-%H%M%S")
         dest = dest_dir / f"{src.stem}.{stamp}{src.suffix}"
         try:
+            dest_dir.mkdir(exist_ok=True)  # inside the try: a read-only drive must not raise
             shutil.move(str(src), dest)
         except OSError as e:
             log.error("could not move %s to %s: %s", src, dest, e)
@@ -246,7 +258,10 @@ class LocalFolderJobSource(JobSource):
     def mark_failed(self, job_id: str, reason: str) -> None:
         dest = self._move(job_id, "failed")
         if dest is not None:
-            dest.with_suffix(".error.txt").write_text(reason + "\n", encoding="utf-8")
+            try:
+                dest.with_suffix(".error.txt").write_text(reason + "\n", encoding="utf-8")
+            except OSError as e:
+                log.error("could not write the error note for %s: %s", dest, e)
 
     @staticmethod
     def _name_of(f: Path) -> str:
@@ -320,6 +335,401 @@ class LocalFolderJobSource(JobSource):
         except (OSError, ValueError, JobSourceError):
             return None
         return (thumbnail_svg(data).encode(), "image/svg+xml") if isinstance(data, dict) else None
+
+
+T = TypeVar("T")
+
+UNREACHABLE_NOTE = "Shared drive folder not reachable"
+READ_ONLY_NOTE = "Shared drive folder is read-only: finished jobs stay in it"
+
+
+def _is_job_doc(data: Any) -> bool:
+    return isinstance(data, dict) and data.get("format") == "greenhill-job"
+
+
+class WatchedFolderJobSource(LocalFolderJobSource):
+    """A shared-drive folder watched alongside the web queue (`job_source.watch_folder`).
+
+    Like LocalFolderJobSource (same ids, done/ and failed/ subfolders, reordering by file
+    time), but built for a network path that may be slow, read-only or gone:
+    - the folder is listed on a background thread and list_queued() returns the latest
+      listing, so a hung drive can't stall the agent's loop (which also watches the cut);
+    - every other file operation gives up after `op_timeout` seconds;
+    - only files that parse as greenhill-job documents are listed, and only once they have
+      been unchanged for `settle_seconds`, so a copy still being written is never loaded;
+    - finished jobs are hidden at once and moved to done/ or failed/ in the background. If
+      the move fails (read-only drive) they stay hidden until the agent restarts, so a job
+      that already ran can't silently come back to the queue.
+    """
+
+    def __init__(self, folder: Path, *, scan_seconds: float = 1.0, settle_seconds: float = 2.0,
+                 op_timeout: float = 5.0, list_wait: float = 0.5, background: bool = True,
+                 clock: Callable[[], float] = time.time) -> None:
+        super().__init__(folder)
+        self.scan_seconds = scan_seconds
+        self.settle_seconds = settle_seconds
+        self.op_timeout = op_timeout
+        self.list_wait = list_wait
+        self.background = background
+        self._clock = clock  # wall clock, compared with file times
+        self._lock = threading.Lock()
+        self._cache: list[tuple[int, QueuedJob]] = []  # (mtime_ns, job), queue order
+        # file name -> ((mtime_ns, size), job name or None = not a job): files are only
+        # re-read when they change, which also logs each bad file once, not every poll
+        self._docs: dict[str, tuple[tuple[int, int], str | None]] = {}
+        self._finished: dict[str, int] = {}  # file name -> mtime_ns of a file that already ran
+        self._claimed_mtime: dict[str, int] = {}
+        self._trusted: dict[str, int] = {}  # file times we set ourselves: no settle wait
+        self._scan_thread: threading.Thread | None = None
+        self._scan_started = float("-inf")
+        self._last_scan = float("-inf")
+        self._error: str | None = None
+        self._write_failed = False
+
+    # ------------------------------------------------------------------ health
+
+    def status_note(self) -> str | None:
+        if self._error:
+            return self._error
+        return READ_ONLY_NOTE if self._write_failed else None
+
+    def _set_error(self, why: object) -> None:
+        if self._error is None:
+            log.warning("shared drive folder %s not reachable: %s", self.folder, why)
+        self._error = UNREACHABLE_NOTE
+
+    def _clear_error(self) -> None:
+        if self._error is not None:
+            log.info("shared drive folder %s is reachable again", self.folder)
+        self._error = None
+
+    def _bounded(self, what: str, fn: Callable[[], T]) -> T:
+        """Run a file operation, giving up after op_timeout (a dead network path can block
+        for a minute or more). A late result is dropped."""
+        box: dict[str, Any] = {}
+
+        def run() -> None:
+            try:
+                box["value"] = fn()
+            except BaseException as e:  # re-raised in the caller's thread
+                box["error"] = e
+
+        t = threading.Thread(target=run, name=f"watch-folder-{what}", daemon=True)
+        t.start()
+        t.join(self.op_timeout)
+        if t.is_alive():
+            self._set_error(f"{what} took longer than {self.op_timeout:g} s")
+            raise JobSourceError("The shared drive folder is not responding; try again later")
+        if "error" in box:
+            raise box["error"]
+        return box["value"]  # type: ignore[no-any-return]
+
+    # ------------------------------------------------------------------ listing
+
+    def _kick_scan(self) -> None:
+        now = time.monotonic()
+        with self._lock:
+            t = self._scan_thread
+            if t is not None and t.is_alive():
+                if now - self._scan_started > self.op_timeout:
+                    self._set_error(f"listing took longer than {self.op_timeout:g} s")
+                return
+            if now - self._last_scan < self.scan_seconds:
+                return
+            self._last_scan = self._scan_started = now
+            t = self._scan_thread = threading.Thread(target=self._scan, name="watch-folder-scan",
+                                                     daemon=True)
+            t.start()
+        t.join(self.list_wait)  # a healthy drive answers well within this: fresh results
+
+    def _read_title(self, name: str) -> str | None:
+        """The job's display name, or None if the file isn't a greenhill-job. OSError
+        propagates (try again next scan)."""
+        try:
+            data = json.loads((self.folder / name).read_text(encoding="utf-8"))
+        except ValueError as e:
+            log.warning("ignoring %s in the shared drive folder: not valid JSON (%s)", name, e)
+            return None
+        if not _is_job_doc(data):
+            log.warning("ignoring %s in the shared drive folder: not a greenhill-job file", name)
+            return None
+        title = data.get("name")
+        return title if isinstance(title, str) and title else Path(name).stem
+
+    def _scan(self) -> None:
+        try:
+            if not self.folder.is_dir():
+                raise OSError("not found (drive not connected?)")
+            entries = []
+            for f in self.folder.glob("*.json"):
+                st = f.stat()
+                entries.append((f.name, st.st_mtime_ns, st.st_size))
+        except OSError as e:
+            self._set_error(e)
+            return
+        self._clear_error()
+        now = self._clock()
+        found: list[tuple[int, QueuedJob]] = []
+        for name, mtime_ns, size in entries:
+            if now - mtime_ns / 1e9 < self.settle_seconds and self._trusted.get(name) != mtime_ns:
+                continue  # may still be being copied in; look again next time
+            key = (mtime_ns, size)
+            cached = self._docs.get(name)
+            if cached is not None and cached[0] == key:
+                title = cached[1]
+            else:
+                try:
+                    title = self._read_title(name)
+                except OSError as e:
+                    log.info("could not read %s in the shared drive folder: %s", name, e)
+                    continue
+                self._docs[name] = (key, title)
+            if title is None:
+                continue
+            t = datetime.fromtimestamp(mtime_ns / 1e9, tz=timezone.utc)
+            found.append((mtime_ns, QueuedJob(id=name, name=title, submitted_at=t, position=t)))
+        found.sort(key=lambda e: (e[0], e[1].id))
+        present = {e[0] for e in entries}
+        with self._lock:
+            self._cache = found
+            for name in [n for n in self._docs if n not in present]:
+                del self._docs[name]
+
+    def list_queued(self) -> list[QueuedJob]:
+        if self.background:
+            self._kick_scan()
+        else:
+            self._scan()
+        with self._lock:
+            cache = list(self._cache)
+        return [replace(q, note=self.notes.get(q.id)) for mtime_ns, q in cache
+                if q.id not in self._claimed and self._finished.get(q.id) != mtime_ns]
+
+    # ------------------------------------------------------------------ one job
+
+    def claim(self, job_id: str) -> dict[str, Any]:
+        path = self._path(job_id)
+        if job_id in self._claimed:
+            raise JobSourceError(f"{job_id} is already claimed")
+
+        def read() -> tuple[int, Any]:
+            mtime_ns = path.stat().st_mtime_ns
+            return mtime_ns, json.loads(path.read_text(encoding="utf-8"))
+
+        try:
+            mtime_ns, data = self._bounded("claim", read)
+        except FileNotFoundError as e:
+            raise JobSourceError("That file is no longer in the shared drive folder") from e
+        except (OSError, ValueError) as e:
+            raise JobSourceError(f"{job_id} is not readable JSON: {e}") from e
+        if not _is_job_doc(data):
+            raise JobSourceError(f"{job_id} is not a greenhill-job file")
+        if self._finished.get(job_id) == mtime_ns:
+            raise JobSourceError("This job has already run")
+        self._claimed.add(job_id)
+        self._claimed_mtime[job_id] = mtime_ns
+        return data  # type: ignore[no-any-return]
+
+    def release(self, job_id: str) -> None:
+        super().release(job_id)
+        self._claimed_mtime.pop(job_id, None)
+
+    def requeue_stopped(self, job_id: str, note: str) -> None:
+        super().requeue_stopped(job_id, note)
+        self._claimed_mtime.pop(job_id, None)
+
+    def _finish(self, job_id: str, move: Callable[[], None]) -> None:
+        """Hide the finished file now and move it in the background: the agent calls this
+        while holding its lock, and a network move can take long or fail."""
+        self._path(job_id)  # validate the id before anything changes
+        mtime_ns = self._claimed_mtime.pop(job_id, None)
+        if mtime_ns is not None:
+            self._finished[job_id] = mtime_ns
+        self._claimed.discard(job_id)
+        self.progress.pop(job_id, None)
+        self.notes.pop(job_id, None)
+        threading.Thread(target=move, name="watch-folder-move", daemon=True).start()
+
+    def _move(self, job_id: str, sub: str) -> Path | None:
+        dest = super()._move(job_id, sub)
+        if dest is None:
+            if not self._write_failed:
+                log.warning("finished job %s stays in the shared drive folder (hidden until the "
+                            "agent restarts)", job_id)
+            self._write_failed = True
+        else:
+            self._write_failed = False
+            self._finished.pop(job_id, None)  # gone: a new file with this name is a new job
+        return dest
+
+    def mark_done(self, job_id: str) -> None:
+        self._finish(job_id, lambda: LocalFolderJobSource.mark_done(self, job_id))
+
+    def mark_failed(self, job_id: str, reason: str) -> None:
+        self._finish(job_id, lambda: LocalFolderJobSource.mark_failed(self, job_id, reason))
+
+    def set_queue_position(self, job_id: str, position: datetime) -> None:
+        path = self._path(job_id)
+
+        def move() -> int:
+            LocalFolderJobSource.set_queue_position(self, job_id, position)
+            return path.stat().st_mtime_ns
+
+        try:
+            self._trusted[job_id] = self._bounded("reorder", move)
+        except OSError as e:
+            raise JobSourceError(f"Couldn't move it in the shared drive folder: {e}") from e
+
+    def requeue(self, job_id: str) -> str:
+        def run() -> tuple[str, int]:
+            name = LocalFolderJobSource.requeue(self, job_id)
+            return name, (self.folder / name).stat().st_mtime_ns
+
+        try:
+            name, mtime_ns = self._bounded("requeue", run)
+        except OSError as e:
+            raise JobSourceError(f"Couldn't move it in the shared drive folder: {e}") from e
+        self._trusted[name] = mtime_ns  # just touched by us, not half-copied
+        return name
+
+    def delete(self, job_id: str) -> None:
+        try:
+            self._bounded("delete", lambda: LocalFolderJobSource.delete(self, job_id))
+        except OSError as e:
+            raise JobSourceError(f"Couldn't delete it from the shared drive folder: {e}") from e
+
+    def list_archive(self, since: datetime | None = None,
+                     until: datetime | None = None) -> list[ArchivedJob]:
+        if self._error:
+            return []
+        try:
+            return self._bounded("archive",
+                                 lambda: LocalFolderJobSource.list_archive(self, since, until))
+        except (OSError, JobSourceError) as e:
+            log.warning("could not list finished jobs in the shared drive folder: %s", e)
+            return []
+
+    def thumbnail(self, job_id: str) -> tuple[bytes, str] | None:
+        if self._error:
+            return None
+        try:
+            return self._bounded("thumbnail", lambda: LocalFolderJobSource.thumbnail(self, job_id))
+        except (OSError, JobSourceError):
+            return None
+
+
+def _queue_key(q: QueuedJob) -> datetime:
+    return q.position or q.submitted_at or datetime.max.replace(tzinfo=timezone.utc)
+
+
+class CombinedJobSource(JobSource):
+    """The web queue plus a watched shared-drive folder, shown as one queue.
+
+    Folder jobs get ids prefixed with `drive:` (web ids are UUIDs, so they can't clash), and
+    each call goes to the source the id belongs to. Machine-wide calls (heartbeat, bed size,
+    recovery, editor sign-in) go to the primary. Folder jobs, like all jobs, only run after
+    Start at the kiosk, through the same validation and fit check.
+    """
+
+    PREFIX = "drive:"
+
+    def __init__(self, primary: JobSource, watched: JobSource) -> None:
+        self.primary = primary
+        self.watched = watched
+        self.supports_editing = primary.supports_editing
+
+    def _route(self, job_id: str) -> tuple[JobSource, str]:
+        if job_id.startswith(self.PREFIX):
+            return self.watched, job_id[len(self.PREFIX):]
+        return self.primary, job_id
+
+    def list_queued(self) -> list[QueuedJob]:
+        web = self.primary.list_queued()
+        try:
+            drive = [replace(q, id=self.PREFIX + q.id) for q in self.watched.list_queued()]
+        except Exception as e:  # the web queue must keep working whatever the folder does
+            log.warning("listing the shared drive folder failed: %s", e)
+            drive = []
+        # each list is already in queue order: merge by position (file time for folder jobs)
+        return list(heapq.merge(web, drive, key=_queue_key))
+
+    def claim(self, job_id: str) -> dict[str, Any]:
+        src, inner = self._route(job_id)
+        return src.claim(inner)
+
+    def release(self, job_id: str) -> None:
+        src, inner = self._route(job_id)
+        src.release(inner)
+
+    def report_progress(self, job_id: str, state: str, progress: float, message: str = "") -> None:
+        src, inner = self._route(job_id)
+        src.report_progress(inner, state, progress, message)
+
+    def mark_done(self, job_id: str) -> None:
+        src, inner = self._route(job_id)
+        src.mark_done(inner)
+
+    def mark_failed(self, job_id: str, reason: str) -> None:
+        src, inner = self._route(job_id)
+        src.mark_failed(inner, reason)
+
+    def remote_flags(self, job_id: str) -> RemoteFlags:
+        src, inner = self._route(job_id)
+        return src.remote_flags(inner)
+
+    def requeue_stopped(self, job_id: str, note: str) -> None:
+        src, inner = self._route(job_id)
+        src.requeue_stopped(inner, note)
+
+    def requeue(self, job_id: str) -> str:
+        src, inner = self._route(job_id)
+        new_id = src.requeue(inner)
+        return self.PREFIX + new_id if src is self.watched else new_id
+
+    def set_queue_position(self, job_id: str, position: datetime) -> None:
+        src, inner = self._route(job_id)
+        src.set_queue_position(inner, position)
+
+    def list_archive(self, since: datetime | None = None,
+                     until: datetime | None = None) -> list[ArchivedJob]:
+        web = self.primary.list_archive(since, until)
+        try:
+            drive = [replace(a, id=self.PREFIX + a.id)
+                     for a in self.watched.list_archive(since, until)]
+        except Exception as e:
+            log.warning("listing the shared drive folder's finished jobs failed: %s", e)
+            drive = []
+        out = web + drive
+        out.sort(key=lambda j: j.finished_at or datetime.min.replace(tzinfo=timezone.utc),
+                 reverse=True)
+        return out[:ARCHIVE_LIMIT]
+
+    def delete(self, job_id: str) -> None:
+        src, inner = self._route(job_id)
+        src.delete(inner)
+
+    def thumbnail(self, job_id: str) -> tuple[bytes, str] | None:
+        src, inner = self._route(job_id)
+        return src.thumbnail(inner)
+
+    def can_edit(self, job_id: str) -> bool:
+        src, inner = self._route(job_id)
+        return src is self.primary and self.primary.can_edit(inner)
+
+    def status_note(self) -> str | None:
+        return self.watched.status_note() or self.primary.status_note()
+
+    def heartbeat(self, snapshot: dict[str, Any]) -> None:
+        self.primary.heartbeat(snapshot)
+
+    def publish_bed_size(self, width_mm: float, height_mm: float, calibrated_at: datetime) -> None:
+        self.primary.publish_bed_size(width_mm, height_mm, calibrated_at)
+
+    def recover_abandoned(self) -> list[str]:
+        return self.primary.recover_abandoned()  # folder claims are in memory only
+
+    def editor_session(self) -> dict[str, Any]:
+        return self.primary.editor_session()
 
 
 class SupabaseJobSource(JobSource):

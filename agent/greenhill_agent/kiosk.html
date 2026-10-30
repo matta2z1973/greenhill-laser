@@ -128,6 +128,8 @@
   .state.canceled { background: #33404d; color: #c8d0d8; }
   .hint { font-size: 13px; color: var(--muted); margin: 0; }
   .note { color: #ffe08a; font-size: 15px; }
+  .src { display: inline-block; font-size: 12px; font-weight: 800; padding: 1px 8px; margin-right: 6px; border-radius: 999px;
+         background: #2b3d55; color: #b9d4ff; vertical-align: 1px; }
   #queue-panel { transition: background .15s, box-shadow .15s; }
   #queue-panel.over { background: rgba(31,157,85,.14); box-shadow: inset 0 0 0 4px var(--go-hi); }
   #slot { position: fixed; z-index: 40; height: 6px; border-radius: 3px; background: var(--go-hi); pointer-events: none; box-shadow: 0 0 12px rgba(38,192,106,.8); }
@@ -211,6 +213,7 @@
     <div class="col">
       <section class="panel listpanel" id="queue-panel">
         <div class="row"><h2>Queue</h2><button class="small" id="refresh">Refresh</button></div>
+        <p class="note" id="sourcenote" hidden></p>
         <ol id="queue" class="tiles"></ol>
         <p class="hint">Drag a job into the green box, then press START. Drag up or down to reorder; swipe left to delete.</p>
       </section>
@@ -423,6 +426,9 @@ function esc(s) {
   return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 }
 const thumbUrl = (id) => "/api/thumb/" + encodeURIComponent(id);
+// Jobs from the shared drive folder (job_source.watch_folder): CombinedJobSource.PREFIX
+const isDriveJob = (id) => String(id).startsWith("drive:");
+const srcTag = (id) => isDriveJob(id) ? '<span class="src" title="A file in the shared drive folder">Shared drive</span>' : "";
 const time = (iso) => iso ? new Date(iso).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "";
 
 // Short names for firmware stop codes (limit switches use the agent's own labels).
@@ -567,6 +573,9 @@ function render(s) {
     tr.textContent = s.activity === "trace" ? "Tracing…" : s.traced ? "✓ Traced: trace again" : "Trace boundary";
   }
   if (!gesture && !(openTile && openTile.closest("#queue"))) renderQueue(s);
+  const sn = document.getElementById("sourcenote");
+  sn.hidden = !s.source_note;
+  sn.textContent = s.source_note ? "⚠ " + s.source_note : "";
   renderMove(s);
   document.getElementById("keyhint").textContent = s.start_keys.length
     ? "Start key: " + s.start_keys.join(" or ") + " (this page must be focused)." : "";
@@ -590,7 +599,7 @@ function renderDrop(s) {
     `<div class="row" style="align-items:flex-start;flex-wrap:nowrap">` +
       `<div class="thumb" data-thumb="${esc(j.id)}" style="width:120px;height:80px;background-image:url('${thumbUrl(j.id)}')"></div>` +
       `<div style="flex:1;min-width:0"><div style="font-size:22px;font-weight:800;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(j.name)}</div>` +
-      (j.submitted_by ? `<div>from ${esc(j.submitted_by)}</div>` : "") +
+      (j.submitted_by || isDriveJob(j.id) ? `<div>${srcTag(j.id)}${j.submitted_by ? "from " + esc(j.submitted_by) : ""}</div>` : "") +
       `<div class="muted" style="font-size:14px">about ${esc(j.est_time)} · air assist ${j.air_assist ? "on" : "off"}` +
       (b ? ` · area ${b[0].toFixed(0)},${b[1].toFixed(0)} to ${b[2].toFixed(0)},${b[3].toFixed(0)} mm` : "") + `</div>` +
       (j.note ? `<div class="note">⚠ ${esc(j.note)}</div>` : "") + `</div>` +
@@ -612,14 +621,14 @@ function renderDrop(s) {
 }
 
 function tileHtml(j, opts) {
-  const meta = [j.submitted_by || "unknown sender", j.material, j.est_time && "about " + j.est_time,
+  const meta = [j.submitted_by || (isDriveJob(j.id) ? "" : "unknown sender"), j.material, j.est_time && "about " + j.est_time,
                 time(opts.archive ? j.finished_at : j.submitted_at)].filter(Boolean).map(esc).join(" · ");
   return `<li class="wrap" data-id="${esc(j.id)}">` +
     `<button class="del" data-del="${esc(j.id)}" tabindex="-1">Delete</button>` +
     `<div class="tile">` +
       (opts.archive ? "" : `<span class="num">${opts.n}</span>`) +
       `<div class="thumb" data-thumb="${esc(j.id)}" style="background-image:url('${thumbUrl(j.id)}')"></div>` +
-      `<div class="info"><div class="name">${esc(j.name)}</div><div class="meta">${meta}</div>` +
+      `<div class="info"><div class="name">${esc(j.name)}</div><div class="meta">${srcTag(j.id)}${meta}</div>` +
       (j.error ? `<div class="msg err" style="font-size:15px">${esc(j.error)}</div>` : "") +
       (j.note ? `<div class="note">⚠ ${esc(j.note)}</div>` : "") + `</div>` +
       (!opts.archive && j.edit_url ? `<button class="small edit" data-edit="${esc(j.edit_url)}" title="Change it on the Edit tab">✎ Edit</button>` : "") +
