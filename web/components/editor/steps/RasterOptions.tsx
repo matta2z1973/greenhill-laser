@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useEditor } from "@/lib/editor/store";
-import { photoOf, rasterGrid, type PhotoOptions } from "@/lib/image/photo";
+import { DEFAULT_DITHER, photoOf, rasterGrid, type DitherAlgorithm, type PhotoOptions } from "@/lib/image/photo";
 import { imagePlan } from "@/lib/job";
 import { leaves, type ImageObject, type OperationRow, type SceneObject } from "@/lib/scene";
 import { Dialog } from "../../ui/Dialog";
@@ -53,6 +53,17 @@ function Slider({ label, value, onChange }: { label: string; value: number; onCh
   );
 }
 
+/** Dither patterns in the order students should try them, with a one-line hint each. */
+const PATTERNS: { value: DitherAlgorithm; label: string }[] = [
+  { value: "floyd-steinberg", label: "Floyd–Steinberg — smooth, good default" },
+  { value: "atkinson", label: "Atkinson — more contrast, good for faces" },
+  { value: "jarvis", label: "Jarvis — softer, smoother gradients" },
+  { value: "stucki", label: "Stucki — soft and sharp, less grain" },
+  { value: "sierra", label: "Sierra — like Jarvis, a bit crisper" },
+  { value: "ordered", label: "Ordered — regular dot pattern" },
+  { value: "threshold", label: "Threshold — black and white only, for logos" },
+];
+
 /** Raster ("engrave") step options: line direction, travel, and photo processing for images. */
 export function RasterOptions({ row, objects }: { row: OperationRow; objects: SceneObject[] }) {
   const setRow = useEditor((s) => s.setRow);
@@ -91,9 +102,25 @@ export function RasterOptions({ row, objects }: { row: OperationRow; objects: Sc
             onChange={(v) => setPhoto({ mode: v }, "mode")}
             options={[
               { value: "grayscale", label: "Grayscale", title: "Shades of gray: darker burns deeper (default)" },
-              { value: "dither", label: "Dithered", title: "Black-and-white dots (Floyd–Steinberg); often better on wood" },
+              { value: "dither", label: "Dithered", title: "Black-and-white dots; often better on wood" },
             ]}
           />
+          {photo.mode === "dither" && (
+            <label className="block">
+              <span className="text-[11px] font-medium uppercase tracking-wide text-stone-500">Pattern</span>
+              <select
+                value={photo.dither ?? DEFAULT_DITHER}
+                onChange={(e) => setPhoto({ dither: e.target.value as DitherAlgorithm }, "dither")}
+                className="mt-0.5 block w-full rounded-md border border-stone-200 bg-white px-1.5 py-1 text-xs text-stone-800"
+              >
+                {PATTERNS.map((p) => (
+                  <option key={p.value} value={p.value}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <Slider label="Brightness" value={photo.brightness} onChange={(v) => setPhoto({ brightness: v }, "brightness")} />
           <Slider label="Contrast" value={photo.contrast} onChange={(v) => setPhoto({ contrast: v }, "contrast")} />
           <label className="flex items-center gap-2 text-xs text-stone-700">
