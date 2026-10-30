@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { translate } from "@/lib/geometry";
-import { adjustLevel, floydSteinberg, isDefaultPhoto, processPhoto, rasterGrid, toGray } from "@/lib/image/photo";
+import { adjustLevel, bayerMatrix, dither, floydSteinberg, isDefaultPhoto, processPhoto, rasterGrid, toGray, type DitherAlgorithm } from "@/lib/image/photo";
 import { buildJob, estimatePass, imagePlan, validateJob, type GreenhillJob, type ImageBaker } from "@/lib/job";
 import { sceneFromJob } from "@/lib/job/rebuild";
 import { LASERSAUR } from "@/lib/machine";
@@ -45,6 +45,56 @@ describe("photo processing", () => {
     expect(toGray(Uint8ClampedArray.from([255, 0, 0, 255]), 1)[0]).toBeCloseTo(76.245, 3); // Pillow "L"
     expect(isDefaultPhoto(undefined)).toBe(true);
     expect(isDefaultPhoto({ brightness: 5 })).toBe(false);
+  });
+
+  // Left-to-right ramp 0…255, w × h, as RGBA.
+  const ramp = (w: number, h: number) => Uint8ClampedArray.from({ length: w * h * 4 }, (_, i) => (i % 4 === 3 ? 255 : Math.round((((i >> 2) % w) * 255) / (w - 1))));
+  const art = (rgba: Uint8ClampedArray, w: number, h: number) => Array.from({ length: h }, (_, y) => Array.from({ length: w }, (_, x) => (rgba[(y * w + x) * 4] ? "#" : ".")).join(""));
+  const mean = (a: Uint8ClampedArray) => a.reduce((s, v) => s + v, 0) / a.length;
+  const ALGORITHMS: DitherAlgorithm[] = ["floyd-steinberg", "atkinson", "jarvis", "stucki", "sierra", "ordered", "threshold"];
+
+  it("keeps legacy dither (no algorithm) byte-identical to the pre-choice Floyd–Steinberg", () => {
+    // Captured from the single-algorithm code before dither choices existed.
+    const legacy = [".......#.#.#############", ".....#..#.#.#.##########", "......#..#.####.########", ".......#.#.#.###########", "....#..#.#.##.##########", "......#..#.#.###########"];
+    const opts = { mode: "dither" as const, brightness: 10, contrast: 20 };
+    expect(art(processPhoto(ramp(24, 6), 24, 6, opts), 24, 6)).toEqual(legacy);
+    expect(processPhoto(ramp(24, 6), 24, 6, { ...opts, dither: "floyd-steinberg" })).toEqual(processPhoto(ramp(24, 6), 24, 6, opts));
+  });
+
+  it("every dither algorithm outputs only black and white", () => {
+    for (const a of ALGORITHMS) {
+      const rgba = processPhoto(ramp(40, 12), 40, 12, { mode: "dither", dither: a });
+      for (let i = 0; i < rgba.length; i += 4) {
+        expect([0, 255], a).toContain(rgba[i]);
+        expect(rgba[i + 3]).toBe(255);
+      }
+      expect(mean(dither(new Float32Array(32 * 32).fill(128), 32, 32, a)), a).toBeGreaterThan(80); // roughly keeps mid-gray
+    }
+  });
+
+  it("threshold splits a ramp at the midpoint", () => {
+    const rows = art(processPhoto(ramp(16, 2), 16, 2, { mode: "dither", dither: "threshold" }), 16, 2);
+    expect(rows).toEqual(["........########", "........########"]); // 0…119 black, 136…255 white
+  });
+
+  it("ordered dither turns flat 50 % gray into a regular half-black tile", () => {
+    const w = 16, h = 16;
+    const out = dither(new Float32Array(w * h).fill(128), w, h, "ordered");
+    expect(out.filter((v) => v === 0).length).toBe((w * h) / 2);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) expect(out[y * w + x]).toBe(out[(y % 8) * w + (x % 8)]); // repeats every 8 px
+    expect(new Set(bayerMatrix(8).flat()).size).toBe(64); // every level once
+  });
+
+  it("Atkinson drops some error, so near-black and near-white clip to solid", () => {
+    const w = 64, h = 64;
+    const dark = new Float32Array(w * h).fill(24), light = new Float32Array(w * h).fill(231);
+    const whites = (a: Uint8ClampedArray) => a.filter((v) => v === 255).length;
+    expect(whites(dither(dark, w, h, "atkinson"))).toBeLessThan(whites(floydSteinberg(dark, w, h)));
+    expect(whites(dither(light, w, h, "atkinson"))).toBeGreaterThan(whites(floydSteinberg(light, w, h)));
+  });
+
+  it("bakes every dither pattern at the agent's raster grid", () => {
+    for (const a of ALGORITHMS) expect(imagePlan(image, 0.2, { photo: { mode: "dither", dither: a } }).pixels).toEqual({ width: 200, height: 50 });
   });
 
   it("matches the agent's raster grid (pxsize/2 along a line, pxsize between lines)", () => {
