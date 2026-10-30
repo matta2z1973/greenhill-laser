@@ -45,6 +45,9 @@ class MachineStatus:
     stops: frozenset[str] = frozenset()  # stop conditions, see protocol.STOP_KEYS
     door_open: bool = False
     chiller_off: bool = False
+    # the controller reports it has nothing left to execute (None: no frame yet / unknown).
+    # A pause only holds back unsent bytes, so this is how the agent knows the head stopped.
+    fw_idle: bool | None = None
     underruns: float = 0
     raw: dict[str, Any] = field(default_factory=dict)  # driver-specific status
 

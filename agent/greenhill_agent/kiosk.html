@@ -179,6 +179,7 @@
   #keyhint { margin: 0; font-size: 14px; }
   #keyhint:empty { display: none; }
   .errpanel { background: #5a1414; border-color: #e53935; color: #fff; font-size: 20px; }
+  .errpanel.warnpanel { background: #4d3d00; border-color: #ffcc33; }
   .switches { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
   .switch { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 10px; background: #26303a; font-size: 15px; }
   .switch .lamp { width: 16px; height: 16px; border-radius: 999px; background: #3a434d; flex: none; }
@@ -204,6 +205,10 @@
   <section class="panel statuspanel" id="statuspanel" hidden aria-label="Machine status"></section>
   <section class="panel errpanel" id="initerror" hidden role="alert">
     <div class="row"><strong id="initerror-text"></strong><button class="small" id="initerror-ok">OK</button></div>
+  </section>
+  <!-- lid opened / chiller off during a cut: big until it's dealt with -->
+  <section class="panel errpanel" id="safety" hidden role="alert">
+    <div class="row"><strong id="safety-text"></strong><button class="small" id="safety-ok">OK</button></div>
   </section>
 
   <!-- ================================================================ Jobs tab -->
@@ -549,12 +554,17 @@ function render(s) {
   document.getElementById("blockers").innerHTML = blockers.map(b => `<li>${esc(b)}</li>`).join("");
   document.getElementById("start").disabled = running || s.start_blockers.length > 0;
   const pause = document.getElementById("pause");
-  pause.disabled = !running;
   pause.textContent = s.run_state === "paused" ? "RESUME" : "PAUSE";
+  // the agent refuses Resume while the lid is open or the chiller is off; say why on the button
+  const rb = s.resume_blockers || [];
+  pause.disabled = !running || rb.length > 0;
+  pause.title = rb.join(" ");
+  if (rb.length) document.getElementById("blockers").innerHTML = rb.map(b => `<li>${esc(b)}</li>`).join("");
   document.getElementById("home").disabled = running || !m.connected;
   if (s.message) showMsg(s.message, s.message_is_error, s.message_is_warning);
   renderSwitches(s);
   renderBedInit(s);
+  renderSafety(s);
   document.getElementById("closekiosk").disabled = s.run_state !== "idle";
   document.getElementById("recover").hidden = !s.recover_available;
 
@@ -869,6 +879,17 @@ function renderBedInit(s) {
   document.getElementById("initerror-text").textContent = bi.error || "";
 }
 
+let safetySeen = "";
+function renderSafety(s) {
+  const sf = s.safety;
+  const el = document.getElementById("safety");
+  el.hidden = !sf || (!sf.active && sf.message === safetySeen);
+  el.classList.toggle("warnpanel", !!sf && sf.kind === "warning");
+  document.getElementById("safety-text").textContent = sf ? sf.message : "";
+  // while the job is paused because of it, RESUME or STOP is the way out, not OK
+  document.getElementById("safety-ok").hidden = !sf || sf.active;
+}
+
 function renderMove(s) {
   const m = s.machine, ok = canMove(s);
   const [bw, bh] = s.bed || [1220, 610];
@@ -1055,6 +1076,7 @@ bind("initbed", async () => {
                        "and front Y2 switches. Clear the bed. Press STOP at any time to abort.", "Initialize bed"))
     post("/api/initialize-bed");
 });
+bind("safety-ok", () => { safetySeen = (state && state.safety && state.safety.message) || ""; if (state) renderSafety(state); });
 bind("initerror-ok", () => { initErrorSeen = (state && state.bed_init && state.bed_init.error) || ""; if (state) renderBedInit(state); });
 bind("closekiosk", async () => {
   if (await confirmBox("Close the laser screen? The laser keeps taking jobs in the background. " +

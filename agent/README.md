@@ -232,6 +232,18 @@ small **Home** and **✕ Close**.
   mark it failed.
 - **Pause** stops sending new commands, but whatever the firmware has already buffered still
   runs (same as the old app), so pausing takes a moment. **Stop** halts straight away.
+- **Lid opened or chiller off during a cut:** the firmware turns the beam off but keeps
+  moving. As soon as a status frame shows it, the agent pauses the job, logs it, shows a big
+  red banner on the kiosk ("The lid was opened during the cut, so the laser turned off and the
+  job is paused. Close the lid, then press Resume…") and reports `paused` plus the message to
+  the web queue (the machine card shows it). Resume is refused while the lid is open or the
+  chiller is off, and the agent never resumes by itself: a person presses Resume or Stop. The
+  firmware's buffered moves still run beam-off before the head holds, so a short stretch is
+  not cut. Backstop: a job that was interrupted and then finished without anyone pressing
+  Resume after it (e.g. the rest was already in the controller's buffer) is marked **failed**
+  ("…so part of it may not be cut. Check the piece."); one resumed at the kiosk and finished
+  is **done**, with a yellow "check the piece" banner. Opening the lid while paused, once the
+  head has stopped, doesn't count as an interruption. The interlocks themselves stay in firmware.
 - Finished jobs move to `<folder>/done/`. Failed ones go to `<folder>/failed/` with a
   `.error.txt` giving the reason.
 

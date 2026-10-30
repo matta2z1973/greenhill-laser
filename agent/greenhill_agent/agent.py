@@ -40,6 +40,34 @@ SWITCH_LABELS = {"x1": "left X1", "x2": "right X2", "y1": "back Y1", "y2": "fron
 
 log = logging.getLogger(__name__)
 
+# Firmware interlocks (door/lid and chiller): the firmware forces the beam off while either
+# is open/off but keeps moving through the job. The agent pauses and tells people why.
+INTERLOCK_LOG = {"door": "lid open", "chiller": "chiller off"}
+
+
+def interlocks(st: MachineStatus) -> frozenset[str]:
+    """The interlocks that are open right now: "door" and/or "chiller"."""
+    return frozenset(k for k, on in (("door", st.door_open), ("chiller", st.chiller_off)) if on)
+
+
+def _sentence(keys: frozenset[str], texts: dict[str, str]) -> str:
+    text = " and ".join(t for k, t in texts.items() if k in keys)
+    return text[:1].upper() + text[1:]
+
+
+def _what_happened(keys: frozenset[str]) -> str:
+    """"The lid was opened" / "The chiller turned off" / both."""
+    return _sentence(keys, {"door": "the lid was opened", "chiller": "the chiller turned off"})
+
+
+def _how_to_fix(keys: frozenset[str]) -> str:
+    return _sentence(keys, {"door": "close the lid", "chiller": "turn the chiller back on (ask "
+                                                                "a teacher if it won't start)"})
+
+
+def _all_clear(keys: frozenset[str]) -> str:
+    return _sentence(keys, {"door": "the lid is closed", "chiller": "the chiller is back on"})
+
 
 class AgentError(Exception):
     """An operator action was refused; the message is shown on the kiosk."""
@@ -76,6 +104,11 @@ class AgentState:
     message_is_error: bool = False
     message_is_warning: bool = False
     failed_loads: dict[str, str] = field(default_factory=dict)  # job id -> reason
+    # interlocks seen while the job's moves were executing (so the beam was forced off)
+    interrupted: frozenset[str] = frozenset()
+    resumed_since: bool = True  # someone pressed Resume (all clear) after the last interruption
+    interlock_paused: bool = False  # paused by the agent because of an interlock
+    interlock_shown: frozenset[str] | None = None  # open interlocks the message describes
 
 
 def summarize(compiled: CompiledJob) -> dict[str, Any]:
@@ -162,6 +195,10 @@ class Agent:
         self._connect_lock = threading.Lock()
         self._head_target: tuple[float, float] | None = None  # last jog/move sent, while moving
         self._requeue_pending = False  # a stopped job went back: refresh the queue soon
+        self._publish_pending = False  # send the machine status to the web app soon
+        # the lid/chiller banner on the kiosk ({"message", "kind", "active"}), kept after the
+        # job ends so the person at the laser sees it; cleared by the next Start or a Stop
+        self._safety: dict[str, Any] | None = None
 
     # ------------------------------------------------------------------ background
 
@@ -181,8 +218,11 @@ class Agent:
             try:
                 self.tick()
                 now = self._clock()
+                if self._publish_pending and not self._requeue_pending:
+                    self._publish_pending = False  # e.g. why the job paused, for the website
+                    self._quietly(self.source.heartbeat, self.snapshot())
                 if self._requeue_pending or now - last_poll >= self.profile.job_source.poll_seconds:
-                    self._requeue_pending = False
+                    self._requeue_pending = self._publish_pending = False
                     self.refresh_queue()
                     self._quietly(self.source.heartbeat, self.snapshot())
                     last_poll = now
@@ -319,6 +359,7 @@ class Agent:
             why = self.machine.last_disconnect
             self._finish_failed("Lost connection to the machine" + (f": {why}" if why else ""))
             return None
+        report = self._watch_interlocks(st)
         if self.machine.job_finished():
             limits = st.stops & LIMIT_STOP_KEYS
             if limits:
@@ -328,21 +369,93 @@ class Agent:
             elif st.stops:
                 reason = ", ".join(STOP_MESSAGES.get(k, k) for k in sorted(st.stops))
                 self._finish_failed(f"Machine stopped: {reason}")
+            elif self.state.interrupted and not self.state.resumed_since:
+                # Backstop: the lid/chiller cut the beam and nobody resumed after it (the pause
+                # came too late, or the rest ran out of the controller's buffer). Never "done".
+                what = _what_happened(self.state.interrupted)
+                self._finish_failed(f"{what} during the cut, so part of it may not be cut. "
+                                    "Check the piece.")
+                self._safety = {"message": self.state.message, "kind": "error", "active": False}
+                self._publish_pending = True
             else:
                 job_name = loaded.compiled.name
-                log.info("job finished: %s %r", loaded.id, job_name)
+                interrupted = self.state.interrupted
+                log.info("job finished: %s %r%s", loaded.id, job_name,
+                         " (interrupted: %s; resumed at the kiosk)" % ", ".join(
+                             INTERLOCK_LOG[k] for k in sorted(interrupted)) if interrupted else "")
                 self._quietly(self.source.mark_done, loaded.id)
-                self.state = AgentState(message=f'Finished "{job_name}"',
-                                        failed_loads=self.state.failed_loads)
+                if interrupted:
+                    # a person resumed after the interruption, so the rest was cut; only the
+                    # stretch the controller ran with the beam off is missing
+                    msg = (f'Finished "{job_name}", but {_what_happened(interrupted).lower()} '
+                           "during the cut, so a short stretch may not be cut. Check the piece.")
+                    self.state = AgentState(message=msg, message_is_warning=True,
+                                            failed_loads=self.state.failed_loads)
+                    self._safety = {"message": msg, "kind": "warning", "active": False}
+                    self._publish_pending = True
+                else:
+                    self.state = AgentState(message=f'Finished "{job_name}"',
+                                            failed_loads=self.state.failed_loads)
             return None
+        if report is not None:
+            return report
         now = self._clock()
         if now - self._last_progress_report >= 1.0:
             self._last_progress_report = now
             job_id, run_state, progress = loaded.id, self.state.run_state, st.progress
-            return lambda: self._report_running(job_id, run_state, progress)
+            msg = self.state.message if self.state.interlock_paused else ""
+            return lambda: self._report_running(job_id, run_state, progress, msg)
         return None
 
-    def _report_running(self, job_id: str, run_state: str, progress: float) -> None:
+    def _watch_interlocks(self, st: MachineStatus) -> Callable[[], None] | None:
+        """The lid opened or the chiller went off during a job: the firmware has turned the
+        beam off but keeps moving. Pause at once (only a person may resume, at the kiosk) and
+        remember it, so the job is never reported done as if nothing happened. Returns an
+        immediate web report when the paused message changes."""
+        loaded = self.state.loaded
+        assert loaded is not None
+        flags = interlocks(st)
+        # A pause only holds back unsent bytes: until the controller reports idle it is still
+        # running buffered moves. A lid opened after that (to look at the piece while paused)
+        # doesn't interrupt anything.
+        executing = self.state.run_state == "running" or st.fw_idle is not True
+        if flags and executing and (self.state.resumed_since or flags - self.state.interrupted):
+            self.state.interrupted |= flags
+            self.state.resumed_since = False
+            log.warning("%s during job %s %r (%.0f%% sent): the firmware turned the laser off",
+                        " and ".join(INTERLOCK_LOG[k] for k in sorted(flags)), loaded.id,
+                        loaded.compiled.name, st.progress * 100)
+        if flags and executing:
+            if self.state.run_state == "running":
+                self.machine.pause()
+                self.state.run_state = "paused"
+                log.warning("job %s paused automatically; waiting for Resume or Stop at the "
+                            "kiosk", loaded.id)
+            self.state.interlock_paused = True  # also when paused by hand but still draining
+        if not (self.state.interlock_paused and self.state.run_state == "paused"):
+            return None
+        if flags == self.state.interlock_shown:
+            return None
+        self.state.interlock_shown = flags
+        what = _what_happened(self.state.interrupted)
+        if flags:
+            msg = (f"{what} during the cut, so the laser turned off and the job is paused. "
+                   f"{_how_to_fix(flags)}, then press Resume to carry on, or Stop. A short "
+                   "stretch may not be cut.")
+        else:
+            msg = (f"{what} during the cut, so the job is paused. "
+                   f"{_all_clear(self.state.interrupted)} now: press Resume to carry on, or "
+                   "Stop. A short stretch may not be cut.")
+        kind = "error" if flags else "warning"
+        self._say(msg, kind)
+        self._safety = {"message": msg, "kind": kind, "active": True}
+        self._publish_pending = True
+        job_id, progress = loaded.id, st.progress
+        self._last_progress_report = self._clock()
+        return lambda: self._quietly(self.source.report_progress, job_id, "paused", progress, msg)
+
+    def _report_running(self, job_id: str, run_state: str, progress: float,
+                        message: str = "") -> None:
         """Web check + progress for the running job, without self.lock held. The job may have
         ended meanwhile (Stop on the kiosk): then the flags are ignored, and the progress
         update can't touch it (it only changes loaded/running/paused jobs)."""
@@ -358,7 +471,7 @@ class Agent:
                 else:
                     self._finish_stopped("Stopped from the web app", progress)
             return
-        self._quietly(self.source.report_progress, job_id, run_state, progress)
+        self._quietly(self.source.report_progress, job_id, run_state, progress, message)
 
     def _quietly(self, fn: Callable[..., Any], *args: Any) -> Any:
         """Queue updates are best effort: a network hiccup must never wedge the machine."""
@@ -388,6 +501,7 @@ class Agent:
         else:
             msg = reason
         self.state = AgentState(message=msg, failed_loads=self.state.failed_loads)
+        self._safety = None
         self._requeue_pending = True
 
     def _finish_failed(self, reason: str) -> None:
@@ -397,6 +511,7 @@ class Agent:
             self._quietly(self.source.mark_failed, loaded.id, reason)
         self.state = AgentState(message=reason, message_is_error=True,
                                 failed_loads=self.state.failed_loads)
+        self._safety = None  # a banner saying "paused, press Resume" would now be wrong
 
     # ------------------------------------------------------------------ queue
 
@@ -654,6 +769,7 @@ class Agent:
                 raise AgentError(f'"{loaded.compiled.name}" was canceled from the web app')
             self.machine.run(loaded.compiled.ops)
             log.info("job started: %s %r", loaded.id, loaded.compiled.name)
+            self._safety = None
             self.state.run_state = "running"
             self.state.message, self.state.message_is_error = f'Running "{loaded.compiled.name}"', False
             self._last_progress_report = self._clock()
@@ -722,12 +838,44 @@ class Agent:
             self.machine.pause()
             self.state.run_state = "paused"
 
+    def resume_blockers(self) -> list[str]:
+        """Why Resume is refused right now. Never resume into an open interlock: the
+        firmware would run the rest with the beam off."""
+        with self.lock:
+            if self.state.run_state != "paused":
+                return []
+            st = self.machine.status()
+            why: list[str] = []
+            if not st.connected:
+                why.append("Machine not connected")
+            if st.door_open:
+                why.append("The lid is open. Close it, then press Resume.")
+            if st.chiller_off:
+                why.append("The chiller is off. Turn it back on, then press Resume.")
+            return why
+
     def resume(self) -> None:
+        """Kiosk only. The agent never resumes on its own, even when the lid closes."""
         with self.lock:
             if self.state.run_state != "paused":
                 raise AgentError("Not paused")
+            why = self.resume_blockers()
+            if why:
+                raise AgentError(" ".join(why))
             self.machine.unpause()
             self.state.run_state = "running"
+            loaded = self.state.loaded
+            if self.state.interrupted and loaded is not None:
+                log.info("job %s resumed at the kiosk after %s", loaded.id,
+                         " and ".join(INTERLOCK_LOG[k] for k in sorted(self.state.interrupted)))
+                self.state.resumed_since = True
+                self.state.interlock_paused = False
+                self.state.interlock_shown = None
+                self._safety = None
+                self._say(f'Running "{loaded.compiled.name}" again. '
+                          f"{_what_happened(self.state.interrupted)} earlier, so check the piece "
+                          "when it finishes.", "warning")
+                self._publish_pending = True
 
     def stop(self) -> None:
         """Stop is always allowed. A stopped job goes back to the queue."""
@@ -737,7 +885,10 @@ class Agent:
             elif self._activity is not None:
                 self._activity = None
             if self.state.run_state in ("running", "paused"):
-                self._finish_stopped("Stopped at the laser", self.machine.status().progress)
+                reason = "Stopped at the laser"
+                if self.state.interrupted:
+                    reason += f" after {_what_happened(self.state.interrupted).lower()}"
+                self._finish_stopped(reason, self.machine.status().progress)
             else:
                 self.machine.stop()
 
@@ -1369,4 +1520,7 @@ class Agent:
                                     "pressed": st.connected and k in st.stops}
                                    for k, v in SWITCH_LABELS.items()],
                 "bed_init": {"error": self._init_error},
+                "resume_blockers": self.resume_blockers(),
+                # the lid/chiller banner; "active" while the job is paused because of it
+                "safety": dict(self._safety) if self._safety else None,
             }

@@ -257,6 +257,9 @@ class DriveboardMachine(Machine):
         if ev.stop_markers:
             self._on_stop_markers(ev.stop_markers)
         for frame, idle in zip(ev.frames, ev.frame_idle):
+            # the firmware said it has nothing to execute (no moves, empty rx buffer): a
+            # paused job's buffered moves have run out, so the head is really holding
+            frame["fw_idle"] = idle
             self._on_frame(frame)
             self._check_stall(idle)
 
@@ -444,6 +447,7 @@ class DriveboardMachine(Machine):
                 stops=frozenset(raw["stops"]),
                 door_open=bool(raw["info"].get("door")),
                 chiller_off=bool(raw["info"].get("chiller")),
+                fw_idle=raw.get("fw_idle"),
                 underruns=raw["underruns"],
                 raw=raw,
             )
