@@ -335,3 +335,15 @@ def test_queue_can_be_reordered_at_the_kiosk(rig: Rig) -> None:
     assert rig.client.post("/api/reorder/a.json?to=9", headers=HDR).status_code == 200
     assert ids() == ["c.json", "b.json", "a.json"]
     assert rig.client.post("/api/reorder/nope.json?to=0", headers=HDR).status_code == 409
+
+
+def test_folder_jobs_are_never_subject_to_approval(rig: Rig) -> None:
+    rig.agent.profile = dataclasses.replace(rig.agent.profile, firmware_pin="4321")
+    queue(rig)
+    rig.agent.refresh_queue()
+    assert rig.agent.state.loaded is not None  # loaded straight away: no approval step
+    assert "teacher approval" not in " ".join(rig.agent.start_blockers())
+    rig.agent.unload()
+    rig.agent.refresh_queue()
+    r = rig.client.post("/api/approve/coaster.json", headers=HDR, json={"pin": "4321"})
+    assert r.status_code == 409 and "need approval" in r.json()["error"]

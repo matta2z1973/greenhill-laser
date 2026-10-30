@@ -128,6 +128,8 @@
   .state.canceled { background: #33404d; color: #c8d0d8; }
   .hint { font-size: 13px; color: var(--muted); margin: 0; }
   .note { color: #ffe08a; font-size: 15px; }
+  .needs-ok { display: inline-block; margin-top: 4px; padding: 2px 10px; border-radius: 999px; background: #7a5b00; color: #fff3c4; font-size: 15px; font-weight: 700; }
+  #modal-pin { font-size: 22px; padding: 10px 12px; }
   #queue-panel { transition: background .15s, box-shadow .15s; }
   #queue-panel.over { background: rgba(31,157,85,.14); box-shadow: inset 0 0 0 4px var(--go-hi); }
   #slot { position: fixed; z-index: 40; height: 6px; border-radius: 3px; background: var(--go-hi); pointer-events: none; box-shadow: 0 0 12px rgba(38,192,106,.8); }
@@ -309,6 +311,7 @@
 <div id="modal" hidden role="dialog" aria-modal="true">
   <div class="box">
     <div id="modal-text"></div>
+    <input id="modal-pin" type="password" inputmode="numeric" autocomplete="off" placeholder="Teacher PIN" aria-label="Teacher PIN" hidden>
     <div class="row"><button class="small" id="modal-cancel">Cancel</button><button id="modal-ok">OK</button></div>
   </div>
 </div>
@@ -342,6 +345,7 @@ function confirmBox(text, okLabel) {
     const modal = document.getElementById("modal");
     document.getElementById("modal-text").textContent = text;
     document.getElementById("modal-ok").textContent = okLabel || "OK";
+    document.getElementById("modal-pin").hidden = true;
     modal.hidden = false;
     const done = (v) => { modal.hidden = true; resolve(v); };
     document.getElementById("modal-ok").onclick = (e) => { e.currentTarget.blur(); done(true); };
@@ -349,6 +353,42 @@ function confirmBox(text, okLabel) {
   });
 }
 const modalOpen = () => !document.getElementById("modal").hidden;
+
+// Same dialog with a PIN box: resolves to the PIN, or null if canceled. The PIN goes to the
+// agent in a POST body only, and the box is cleared straight away.
+function pinBox(text, okLabel) {
+  return new Promise((resolve) => {
+    const modal = document.getElementById("modal");
+    const pin = document.getElementById("modal-pin");
+    document.getElementById("modal-text").textContent = text;
+    document.getElementById("modal-ok").textContent = okLabel || "OK";
+    pin.value = ""; pin.hidden = false;
+    modal.hidden = false;
+    pin.focus();
+    const done = (v) => { modal.hidden = true; pin.hidden = true; pin.value = ""; resolve(v); };
+    document.getElementById("modal-ok").onclick = (e) => { e.currentTarget.blur(); done(pin.value); };
+    document.getElementById("modal-cancel").onclick = (e) => { e.currentTarget.blur(); done(null); };
+  });
+}
+
+// Teacher approval at the laser (when the website requires it). Approving never starts a cut.
+async function approveJob(id, name) {
+  if (!state || !state.approval_pin_set) {
+    showMsg("Approving at the laser needs a teacher PIN, and none is set (firmware_pin). A teacher can approve it on the website instead.", true);
+    return;
+  }
+  const pin = await pinBox(`Approve “${name}” so it can be cut? Teacher PIN:`, "Approve");
+  if (pin === null) return;
+  try {
+    const r = await fetch("/api/approve/" + encodeURIComponent(id), { method: "POST",
+      headers: { "X-Greenhill-Kiosk": "1", "Content-Type": "application/json" },
+      body: JSON.stringify({ pin }) });
+    const body = await r.json();
+    queueKey = "";
+    if (body.state) render(body.state);
+    if (!body.ok && body.error) showMsg(body.error, true);
+  } catch (e) { showMsg("Agent not responding: " + e, true); }
+}
 
 // ---- Edit tab: the website editor (/kiosk-edit) framed here -------------------------------
 // It asks for the laser PC's session ("ready"); we fetch one from the agent and post it only to
@@ -621,7 +661,10 @@ function tileHtml(j, opts) {
       `<div class="thumb" data-thumb="${esc(j.id)}" style="background-image:url('${thumbUrl(j.id)}')"></div>` +
       `<div class="info"><div class="name">${esc(j.name)}</div><div class="meta">${meta}</div>` +
       (j.error ? `<div class="msg err" style="font-size:15px">${esc(j.error)}</div>` : "") +
-      (j.note ? `<div class="note">⚠ ${esc(j.note)}</div>` : "") + `</div>` +
+      (j.note ? `<div class="note">⚠ ${esc(j.note)}</div>` : "") +
+      (!opts.archive && j.needs_approval ? `<div class="needs-ok">🔒 Needs teacher approval</div>` : "") + `</div>` +
+      (!opts.archive && j.needs_approval ? `<button class="small approve" data-approve="${esc(j.id)}" data-name="${esc(j.name)}"` +
+        (state && state.approval_pin_set ? ` title="A teacher approves it with the PIN"` : ` title="No teacher PIN is set: approve it on the website"`) + `>✓ Approve</button>` : "") +
       (!opts.archive && j.edit_url ? `<button class="small edit" data-edit="${esc(j.edit_url)}" title="Change it on the Edit tab">✎ Edit</button>` : "") +
       (opts.archive ? `<span class="state ${esc(j.status)}">${esc(j.status === "done" ? "Done" : j.status === "failed" ? "Failed" : "Canceled")}</span>` : "") +
       `<span class="grip" title="${opts.archive ? "Drag into the queue to run again" : "Drag into the green box"}">⠿</span>` +
@@ -688,6 +731,9 @@ document.addEventListener("pointerdown", (e) => { if (!e.target.closest(".wrap")
 function wireTiles(list, kind) {
   list.querySelectorAll("[data-edit]").forEach(btn => btn.onclick = (e) => {
     e.stopPropagation(); e.currentTarget.blur(); openEditor(btn.dataset.edit);
+  });
+  list.querySelectorAll("[data-approve]").forEach(btn => btn.onclick = (e) => {
+    e.stopPropagation(); e.currentTarget.blur(); approveJob(btn.dataset.approve, btn.dataset.name);
   });
   // Delete acts on press-and-release over the button, not on "click": on the touch screen
   // Chrome sometimes drops the click for a tap right after the swipe that revealed the button.
