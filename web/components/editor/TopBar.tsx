@@ -9,6 +9,7 @@ import { Button } from "../ui/Button";
 import { Logo } from "../app/AppHeader";
 import { UserNav } from "../app/UserNav";
 import type { DuplicateJob } from "@/lib/queue";
+import { InsertTools } from "./InsertTools";
 import { downloadJob, importFiles, queueJob, saveCurrentDesign, updateEditedJob, type DuplicateChoice } from "./actions";
 
 interface Props {
@@ -83,6 +84,10 @@ export function TopBar({ mode = "design", onErrors, onOpen, onDuplicate }: Props
             <Button variant="ghost" icon="save" label="Save design (Ctrl+S)" onClick={() => void saveCurrentDesign()} />
           </>
         )}
+      </div>
+
+      <div className="flex items-center gap-1 border-l border-stone-200 pl-3">
+        <InsertTools disabled={preview} />
       </div>
 
       <div className="flex items-center gap-1 border-l border-stone-200 pl-3">

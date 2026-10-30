@@ -5,7 +5,7 @@ import { usePreview } from "@/lib/editor/previewStore";
 import { useEditor } from "@/lib/editor/store";
 import { useView } from "@/lib/editor/viewStore";
 import { useBed } from "@/lib/editor/bedStore";
-import { drawGrid, drawPreview, drawRuler, prepCanvas } from "./draw";
+import { drawGrid, drawPreview, drawRuler, drawSheet, prepCanvas } from "./draw";
 import { useFabricStage } from "./useFabricStage";
 
 const RULER = 22;
@@ -29,7 +29,13 @@ export function CanvasStage() {
       const { vpt, size } = useView.getState();
       if (!size.width) return;
       const grid = gridRef.current && prepCanvas(gridRef.current, size.width, size.height);
-      if (grid) drawGrid(grid, vpt, size, bedNow());
+      if (grid) {
+        drawGrid(grid, vpt, size, bedNow());
+        const sheet = useEditor.getState().scene.sheet;
+        if (sheet) drawSheet(grid, vpt, sheet);
+        const draft = useView.getState().sheetDraft;
+        if (draft) drawSheet(grid, vpt, draft, true);
+      }
       const rx = rulerXRef.current && prepCanvas(rulerXRef.current, size.width, RULER);
       if (rx) drawRuler(rx, "x", vpt, size.width, RULER, bedNow());
       const ry = rulerYRef.current && prepCanvas(rulerYRef.current, RULER, size.height);
@@ -40,9 +46,9 @@ export function CanvasStage() {
     };
     draw();
     const unsubs = [
-      useView.subscribe((s, p) => (s.vpt !== p.vpt || s.size !== p.size) && draw()),
+      useView.subscribe((s, p) => (s.vpt !== p.vpt || s.size !== p.size || s.sheetDraft !== p.sheetDraft) && draw()),
       usePreview.subscribe((s, p) => s.data !== p.data && draw()),
-      useEditor.subscribe((s, p) => s.preview !== p.preview && draw()),
+      useEditor.subscribe((s, p) => (s.preview !== p.preview || s.scene.sheet !== p.scene.sheet) && draw()),
       useBed.subscribe(() => draw()),
     ];
     return () => unsubs.forEach((u) => u());

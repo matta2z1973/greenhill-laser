@@ -1,5 +1,6 @@
 /** Plain 2D-canvas drawing for the bed grid, rulers and toolpath preview. */
 import type { Mat } from "@/lib/geometry";
+import type { Sheet } from "@/lib/scene";
 import { isVectorPass, type GreenhillJob } from "@/lib/job";
 
 export interface Bed {
@@ -64,6 +65,35 @@ export function drawGrid(ctx: CanvasRenderingContext2D, vpt: Mat, size: { width:
   ctx.strokeStyle = "#94a3b8";
   ctx.strokeRect(Math.round(ox) + 0.5, Math.round(oy) + 0.5, Math.round(bed.width * z), Math.round(bed.height * z));
 }
+
+/** The material outline: a tinted sheet with a dashed edge and its size, under the designs. */
+export function drawSheet(ctx: CanvasRenderingContext2D, vpt: Mat, sheet: Sheet, draft = false) {
+  const z = vpt[0];
+  const x = vpt[4] + sheet.x * z;
+  const y = vpt[5] + sheet.y * z;
+  const w = sheet.width * z;
+  const h = sheet.height * z;
+  ctx.save();
+  ctx.fillStyle = draft ? "rgba(217,119,6,0.06)" : "rgba(217,119,6,0.10)";
+  ctx.fillRect(x, y, w, h);
+  ctx.setLineDash([6, 4]);
+  ctx.strokeStyle = "#b45309";
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(Math.round(x) + 0.5, Math.round(y) + 0.5, Math.round(w), Math.round(h));
+  const label = `Material ${fmtMm(sheet.width)} × ${fmtMm(sheet.height)} mm`;
+  ctx.font = "600 11px system-ui, sans-serif";
+  const tw = ctx.measureText(label).width;
+  if (w > 40 && h > 16) {
+    ctx.setLineDash([]);
+    ctx.fillStyle = "#b45309";
+    ctx.fillRect(x, y - 18 < 0 ? y : y - 18, Math.min(tw + 10, Math.max(w, tw + 10)), 18);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillText(label, x + 5, (y - 18 < 0 ? y : y - 18) + 13);
+  }
+  ctx.restore();
+}
+
+const fmtMm = (v: number) => (Math.abs(v - Math.round(v)) < 0.05 ? String(Math.round(v)) : v.toFixed(1));
 
 export function drawRuler(ctx: CanvasRenderingContext2D, axis: "x" | "y", vpt: Mat, length: number, thickness: number, bed: Bed) {
   const z = vpt[0];

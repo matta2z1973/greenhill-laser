@@ -82,6 +82,14 @@ export interface OperationRow {
   photo?: Partial<PhotoOptions>;
 }
 
+/** Where the material sits on the bed, mm (top-left + size). */
+export interface Sheet {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export const SCENE_VERSION = 2;
 
 export interface Scene {
@@ -95,6 +103,8 @@ export interface Scene {
   operations: OperationRow[];
   /** Once the student drags rows, we stop auto-sorting engrave → score → cut. */
   manualOrder: boolean;
+  /** The material outline (a guide on the bed, never cut); absent = none drawn. */
+  sheet?: Sheet;
   updatedAt?: string;
 }
 

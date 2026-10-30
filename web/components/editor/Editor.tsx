@@ -20,6 +20,7 @@ import { useDraftAndMaterials, usePreviewBuilder, useShortcuts } from "./hooks";
 import { MaterialPicker } from "./MaterialPicker";
 import { OpenDialog } from "./OpenDialog";
 import { PreviewPanel } from "./PreviewPanel";
+import { SheetPanel } from "./SheetPanel";
 import { SidePanel } from "./SidePanel";
 import { StatusBar } from "./StatusBar";
 import { StepsPanel } from "./steps/StepsPanel";
@@ -102,7 +103,16 @@ export default function Editor({ mode = "design" }: { mode?: "design" | "job" })
 
         <SidePanel side="right" title={preview ? "Preview" : "Arrange"} widthClass="w-72">
           {/* scroll inside, so the edge tab stays put */}
-          <div className="h-full overflow-y-auto">{preview ? <PreviewPanel /> : <ArrangePanel />}</div>
+          <div className="h-full overflow-y-auto">
+            {preview ? (
+              <PreviewPanel />
+            ) : (
+              <>
+                <SheetPanel />
+                <ArrangePanel />
+              </>
+            )}
+          </div>
         </SidePanel>
       </div>
 

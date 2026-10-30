@@ -193,7 +193,21 @@ export function useFabricStage(hostRef: RefObject<HTMLDivElement | null>, elRef:
       s.setSelection(s.selection.includes(hit.gid) ? s.selection.filter((id) => id !== hit.gid) : [...s.selection, hit.gid]);
     };
     const panIdle = () => spaceHeld || useView.getState().panMode;
+    // Material outline tool: a left-drag on the bed draws the sheet (corner to corner, snapped to 1 mm).
+    let sheetFrom: Pt | null = null;
+    const bedPoint = (e: PointerEvent): Pt => {
+      const r = host.getBoundingClientRect();
+      const [x, y] = screenToBed(canvas.viewportTransform as Mat, e.clientX - r.left, e.clientY - r.top);
+      return [Math.round(x), Math.round(y)];
+    };
+    const sheetBetween = (a: Pt, b: Pt) => ({ x: Math.min(a[0], b[0]), y: Math.min(a[1], b[1]), width: Math.abs(b[0] - a[0]), height: Math.abs(b[1] - a[1]) });
     const onPointerDown = (e: PointerEvent) => {
+      if (e.button === 0 && useView.getState().tool === "sheet" && !panIdle()) {
+        e.preventDefault();
+        e.stopPropagation();
+        sheetFrom = bedPoint(e);
+        return;
+      }
       const leftPan = e.button === 0 && (panIdle() || e.ctrlKey || e.metaKey);
       if (e.button !== 1 && !leftPan) return;
       // Capture phase on the host: stop Fabric from starting a selection/move.
@@ -204,6 +218,10 @@ export function useFabricStage(hostRef: RefObject<HTMLDivElement | null>, elRef:
       host.style.cursor = "grabbing";
     };
     const onPointerMove = (e: PointerEvent) => {
+      if (sheetFrom) {
+        useView.getState().setSheetDraft(sheetBetween(sheetFrom, bedPoint(e)));
+        return;
+      }
       if (!panFrom) return;
       if (ctrlClick && Math.hypot(e.clientX - ctrlClick.x, e.clientY - ctrlClick.y) > 4) ctrlClick = null;
       canvas.relativePan(new Point(e.clientX - panFrom.x, e.clientY - panFrom.y));
@@ -212,6 +230,16 @@ export function useFabricStage(hostRef: RefObject<HTMLDivElement | null>, elRef:
     };
     const idleCursor = () => (panIdle() ? "grab" : "");
     const onPointerUp = (e: PointerEvent) => {
+      if (sheetFrom) {
+        const sheet = sheetBetween(sheetFrom, bedPoint(e));
+        sheetFrom = null;
+        const view = useView.getState();
+        view.setTool("select");
+        host.style.cursor = idleCursor();
+        if (sheet.width >= 5 && sheet.height >= 5) useEditor.getState().setSheet(sheet);
+        else useEditor.getState().toast("info", "Drag on the bed from one corner of the material to the other to draw its outline.");
+        return;
+      }
       if (!panFrom) return;
       panFrom = null;
       if (ctrlClick) toggleAt(e);
@@ -221,7 +249,7 @@ export function useFabricStage(hostRef: RefObject<HTMLDivElement | null>, elRef:
     // Fabric never saw the press: keep the release from it too, or it would treat it as a click
     // and select whatever is under the pointer.
     const onHostPointerUp = (e: PointerEvent) => {
-      if (!panFrom) return;
+      if (!panFrom && !sheetFrom) return;
       e.stopPropagation();
       onPointerUp(e);
     };
@@ -253,6 +281,12 @@ export function useFabricStage(hostRef: RefObject<HTMLDivElement | null>, elRef:
       useView.getState().setMenu({ x: e.clientX, y: e.clientY });
     };
     const unsubPan = useView.subscribe((s, prev) => {
+      if (s.tool !== prev.tool) {
+        canvas.selection = s.tool === "select" && !panIdle();
+        if (s.tool === "sheet") canvas.discardActiveObject();
+        host.style.cursor = s.tool === "sheet" ? "crosshair" : idleCursor();
+        canvas.requestRenderAll();
+      }
       if (s.panMode === prev.panMode) return;
       canvas.selection = !panIdle();
       if (s.panMode) canvas.discardActiveObject();

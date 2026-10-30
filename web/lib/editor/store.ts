@@ -12,7 +12,8 @@ import { IDENTITY, multiply, translate, type Mat } from "../geometry";
 import { BUILTIN_MATERIALS, DEFAULT_MATERIAL_ID, getMaterial, type Material } from "../materials";
 import { colorName } from "../import/color";
 import { applyMaterial, colorsIn, moveRow, recolor, sortByRank, syncOperations, unusedColor, withOperation } from "../operations";
-import { emptyScene, newId, type OperationRow, type OperationType, type Scene, type SceneObject } from "../scene";
+import { emptyScene, newId, objectsBounds, type OperationRow, type OperationType, type Scene, type SceneObject, type Sheet } from "../scene";
+import { arrangeInSheet } from "../arrange/pack";
 import { cloneWithNewIds, groupObjects, levelOf, replaceLevel, restack, toLocal, ungroupObjects, worldView, type Restack } from "../sceneTree";
 
 const HISTORY_LIMIT = 100;
@@ -55,6 +56,12 @@ interface EditorState {
   ungroupSelected(): void;
   /** Bring to front / forward, send backward / to back, within the current level. */
   restackSelected(where: Restack): void;
+  /** Material outline: set, change or remove (null). */
+  setSheet(sheet: Sheet | null, coalesceKey?: string): void;
+  /** Pack the selection (or everything) inside the material outline. */
+  arrangeInSheet(opts: { spacing: number; margin: number; allowRotate: boolean }): void;
+  /** Copies of the selection in a grid: the original is the top-left cell. */
+  copyInGrid(cols: number, rows: number, gapX: number, gapY: number): void;
   enterGroup(id: string): void;
   exitGroup(): void;
   setRow(id: string, patch: Partial<Pick<OperationRow, "speed" | "power" | "passes" | "pxsize" | "direction" | "bidirectional" | "photo">>, field: string): void;
@@ -234,6 +241,62 @@ export const useEditor = create<EditorState>()((set, get) => {
       const { children } = currentLevel(get());
       if (restack(children, selection, where) === children) return;
       editLevel((ch) => restack(ch, selection, where));
+    },
+
+    setSheet(sheet, coalesceKey) {
+      get().commit((s) => {
+        if (!sheet) {
+          const { sheet: _gone, ...rest } = s;
+          return _gone ? rest : s;
+        }
+        return { ...s, sheet };
+      }, coalesceKey);
+    },
+
+    arrangeInSheet(opts) {
+      const { scene, selection, focus, toast } = get();
+      if (!scene.sheet) return toast("info", "Draw the material outline first (Material outline in the toolbar).");
+      if (!scene.objects.length) return toast("info", "Add some designs to arrange first.");
+      // Inside a group the selection is of that group's children: arrange the top level instead.
+      const only = !focus.length && selection.length ? new Set(selection) : undefined;
+      const r = arrangeInSheet(scene.objects, scene.sheet, { ...opts, only });
+      set({ focus: [] });
+      get().commit((s) => ({ ...s, objects: r.objects }));
+      set({ selection: r.ids });
+      const fit = r.ids.length - r.unplaced;
+      const grouped = r.grouped ? ` Shapes that overlapped were grouped into parts so they move together.` : "";
+      if (r.unplaced) toast("warn", `${fit} of ${r.ids.length} fit on the material; ${r.unplaced} didn't and stayed where they were. Use a bigger sheet or less spacing.${grouped}`);
+      else toast("success", `Arranged ${fit} ${fit === 1 ? "design" : "designs"} on the material.${grouped}`);
+    },
+
+    copyInGrid(cols, rows, gapX, gapY) {
+      const sel = new Set(get().selection);
+      if (!sel.size) return;
+      const c = Math.max(1, Math.floor(cols));
+      const r = Math.max(1, Math.floor(rows));
+      if (c * r <= 1) return;
+      if (c * r > 500) return get().toast("info", "That's more than 500 copies. Try fewer rows or columns.");
+      const ids = [...sel];
+      editLevel((children, parentWorld) => {
+        const picked = children.filter((o) => sel.has(o.id));
+        const b = objectsBounds(picked, parentWorld);
+        const stepX = b.maxX - b.minX + gapX;
+        const stepY = b.maxY - b.minY + gapY;
+        const copies: SceneObject[] = [];
+        for (let j = 0; j < r; j++) {
+          for (let i = 0; i < c; i++) {
+            if (!i && !j) continue;
+            const shift = translate(i * stepX, j * stepY);
+            for (const o of picked) {
+              const copy = cloneWithNewIds(o);
+              ids.push(copy.id);
+              copies.push({ ...copy, matrix: toLocal(multiply(shift, multiply(parentWorld, o.matrix)), parentWorld) });
+            }
+          }
+        }
+        return [...children, ...copies];
+      });
+      set({ selection: ids });
     },
 
     enterGroup(id) {

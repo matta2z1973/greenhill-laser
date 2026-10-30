@@ -4,6 +4,7 @@ import { useEditor } from "@/lib/editor/store";
 import { baseName, designToObjects, ImportError, importFile, placeOnBed } from "@/lib/import";
 import { INSUNITS_MM } from "@/lib/import/dxf";
 import { useDxfUnits, type PendingDxf } from "@/lib/editor/dxfUnitsStore";
+import { useView } from "@/lib/editor/viewStore";
 import { buildJob, estimateJob, validateJob, type GreenhillJob } from "@/lib/job";
 import { currentBed, currentProfile } from "@/lib/editor/bedStore";
 import { findMyQueuedCopy, submitJob, type DuplicateJob } from "@/lib/queue";
@@ -55,6 +56,30 @@ export async function importFiles(files: File[], dropAt: Pt | null = null) {
   }
   addObjects(added);
   dxfs.forEach(useDxfUnits.getState().push);
+}
+
+/** Colour for new shapes: the first Cut step's colour, else red (cuts by default). */
+export function newShapeColor(): string {
+  const rows = useEditor.getState().scene.operations;
+  const cut = rows.find((r) => r.operation === "cut" && r.source.kind === "color");
+  return cut?.source.kind === "color" ? cut.source.color : "#FF0000";
+}
+
+/**
+ * Put a new object (local box at 0,0) where the student is looking: centred in the view,
+ * inside the material outline when the view is on it, and always on the bed.
+ */
+export function insertObject(obj: SceneObject) {
+  const { vpt, size } = useView.getState();
+  const bed = bedRect();
+  const sheet = useEditor.getState().scene.sheet;
+  let c: Pt = size.width ? [(size.width / 2 - vpt[4]) / vpt[0], (size.height / 2 - vpt[5]) / vpt[3]] : [bed.width / 2, bed.height / 2];
+  if (sheet && !(c[0] >= sheet.x && c[0] <= sheet.x + sheet.width && c[1] >= sheet.y && c[1] <= sheet.y + sheet.height)) {
+    c = [sheet.x + sheet.width / 2, sheet.y + sheet.height / 2];
+  }
+  const b = objectsBounds([obj]);
+  const placed = placeOnBed([obj], [c[0] - (b.maxX - b.minX) / 2, c[1] - (b.maxY - b.minY) / 2], bed, obj.name);
+  useEditor.getState().addObjects(placed.objects);
 }
 
 export interface PreparedJob {

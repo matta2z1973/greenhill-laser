@@ -41,7 +41,7 @@ export function ArrangePanel() {
   // World-space copies of the selection (memoised: they are fresh objects each time).
   const objs = useMemo(() => selectedObjects({ scene, selection, focus }), [scene, selection, focus]);
   const total = scene.objects.length;
-  const { updateMatrices, duplicateSelected, deleteSelected, selectAll, groupSelected, ungroupSelected, restackSelected, moveSelectionToStep } = useEditor.getState();
+  const { updateMatrices, copyInGrid, duplicateSelected, deleteSelected, selectAll, groupSelected, ungroupSelected, restackSelected, moveSelectionToStep } = useEditor.getState();
   const [lockAspect, setLockAspect] = useState(true);
 
   if (!objs.length) {
@@ -141,6 +141,8 @@ export function ArrangePanel() {
         </div>
       </div>
 
+      <GridCopies onCopy={copyInGrid} />
+
       <div className="flex flex-wrap gap-2 border-t border-stone-200 pt-4">
         {objs.length > 1 && (
           <Button icon="group" onClick={groupSelected} title="Group (Ctrl+G)">
@@ -160,6 +162,26 @@ export function ArrangePanel() {
         </Button>
       </div>
     </div>
+  );
+}
+
+/** Copies of the selection in rows and columns (the selection is the top-left one). */
+function GridCopies({ onCopy }: { onCopy: (cols: number, rows: number, gapX: number, gapY: number) => void }) {
+  const [cols, setCols] = useState(3);
+  const [rows, setRows] = useState(2);
+  const [gap, setGap] = useState(5);
+  return (
+    <details>
+      <summary className="cursor-pointer text-[11px] font-medium uppercase tracking-wide text-stone-500">Copy in a grid</summary>
+      <div className="mt-2 grid grid-cols-3 gap-2">
+        <NumberField label="Across" value={cols} min={1} max={100} integer decimals={0} onCommit={setCols} />
+        <NumberField label="Down" value={rows} min={1} max={100} integer decimals={0} onCommit={setRows} />
+        <NumberField label="Gap" unit="mm" value={gap} min={0} max={500} decimals={1} onCommit={setGap} />
+      </div>
+      <Button size="sm" icon="grid" className="mt-2" disabled={cols * rows < 2} onClick={() => onCopy(cols, rows, gap, gap)}>
+        Make {Math.max(0, cols * rows - 1)} {cols * rows - 1 === 1 ? "copy" : "copies"}
+      </Button>
+    </details>
   );
 }
 

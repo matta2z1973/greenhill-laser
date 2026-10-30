@@ -4,6 +4,7 @@
  */
 import { create } from "zustand";
 import type { Mat, Pt } from "../geometry";
+import type { Sheet } from "../scene";
 
 interface ViewState {
   /** Fabric viewport transform: screen px = vpt · bed mm. */
@@ -21,11 +22,17 @@ interface ViewState {
   panMode: boolean;
   /** Right-click menu position (client px), or null when closed. */
   menu: { x: number; y: number } | null;
+  /** "sheet": the next drag on the bed draws the material outline. */
+  tool: "select" | "sheet";
+  /** The outline being dragged out (bed mm), shown until the drag ends. */
+  sheetDraft: Sheet | null;
   setView(vpt: Mat, size: { width: number; height: number }): void;
   setCursor(p: Pt | null): void;
   setControls(c: ViewState["controls"]): void;
   setPanMode(on: boolean): void;
   setMenu(m: ViewState["menu"]): void;
+  setTool(t: ViewState["tool"]): void;
+  setSheetDraft(s: Sheet | null): void;
 }
 
 export const useView = create<ViewState>()((set) => ({
@@ -35,11 +42,15 @@ export const useView = create<ViewState>()((set) => ({
   controls: null,
   panMode: false,
   menu: null,
+  tool: "select",
+  sheetDraft: null,
   setView: (vpt, size) => set({ vpt, size }),
   setCursor: (cursor) => set({ cursor }),
   setControls: (controls) => set({ controls }),
   setPanMode: (panMode) => set({ panMode }),
   setMenu: (menu) => set({ menu }),
+  setTool: (tool) => set({ tool, sheetDraft: null }),
+  setSheetDraft: (sheetDraft) => set({ sheetDraft }),
 }));
 
 /** Screen (canvas-relative px) → bed mm. */

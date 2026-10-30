@@ -3,6 +3,7 @@
 import { useEffect } from "react";
 import { usePreview } from "@/lib/editor/previewStore";
 import { selectedObjects, useEditor } from "@/lib/editor/store";
+import { useView } from "@/lib/editor/viewStore";
 import { nudge } from "@/lib/editor/transformOps";
 import { estimateJob } from "@/lib/job";
 import { loadImage } from "@/lib/job/bakeImage";
@@ -56,8 +57,9 @@ export function useShortcuts() {
           s.deleteSelected();
         }
       } else if (e.key === "Escape") {
-        // Leave a group being edited first, then clear the selection.
-        if (s.focus.length) s.exitGroup();
+        // Drop a half-chosen tool first, then leave a group being edited, then clear the selection.
+        if (useView.getState().tool !== "select") useView.getState().setTool("select");
+        else if (s.focus.length) s.exitGroup();
         else s.setSelection([]);
       } else if (e.key.startsWith("Arrow") && s.selection.length) {
         e.preventDefault();
