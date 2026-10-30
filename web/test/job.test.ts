@@ -76,6 +76,17 @@ describe("buildJob", () => {
     expect(job).toMatchObject({ format: "greenhill-job", version: 1, name: "test", airAssist: true });
   });
 
+  it("asks for inside-first order on cut passes only", async () => {
+    const shape: VectorShape = { stroke: "#FF0000", fill: null, paths: [square(0, 0, 10), square(3, 3, 4)] };
+    const lines: VectorShape = { stroke: "#0000FF", fill: null, paths: [square(0, 0, 10)] };
+    const obj = vector("a", [shape, lines], translate(20, 20));
+    const job = await buildJob(scene([obj]), [row("c", "#FF0000", "cut"), row("s", "#0000FF", "score")], { bakeImage: fakeBaker });
+    expect(job.passes.map((p) => [p.type, "insideFirst" in p ? p.insideFirst : undefined])).toEqual([
+      ["cut", true],
+      ["score", undefined],
+    ]);
+  });
+
   it("bakes rotated images into their axis-aligned bounding box", async () => {
     const img: ImageObject = {
       id: "img", kind: "image", name: "photo", src: "data:image/png;base64,xx",
@@ -114,6 +125,12 @@ describe("validateJob", () => {
     expect(errors).toHaveLength(1);
     expect(errors[0]).toMatch(/Step 1 \(Cut – Red\): part of the design is outside the 1220 × 610 mm bed/);
     expect(errors[0]).toMatch(/x 1230\.5/);
+  });
+
+  it("checks the optional inside-first flag", () => {
+    const cut = (insideFirst: unknown) => base([{ type: "cut", speed: 600, power: 80, insideFirst, polylines: [[[0, 0], [5, 5]]] } as never]);
+    expect(validateJob(cut(true), LASERSAUR)).toEqual([]);
+    expect(validateJob(cut("yes"), LASERSAUR)[0]).toMatch(/inside-first must be on or off/);
   });
 
   it("accepts points exactly on the bed edge", () => {

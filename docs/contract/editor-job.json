@@ -95,6 +95,7 @@
    "power": 90,
    "repeat": 1,
    "label": "Cut – Blue",
+   "insideFirst": true,
    "polylines": [
     [
      [
@@ -298,6 +299,7 @@
    "power": 90,
    "repeat": 1,
    "label": "Cut – Black",
+   "insideFirst": true,
    "polylines": [
     [
      [

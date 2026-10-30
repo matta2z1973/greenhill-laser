@@ -128,6 +128,8 @@ def validate_job(job: Any, bed_width: float, bed_height: float) -> None:
                 err.add(f'{name}: "pxsize" must be a number > 0 (got {ps["pxsize"]!r})')
 
         if ptype in ("cut", "score"):
+            if "insideFirst" in ps and not isinstance(ps["insideFirst"], bool):
+                err.add(f'{name}: "insideFirst" must be true or false (got {ps["insideFirst"]!r})')
             _check_polylines(ps, name, bed, err)
         elif ptype == "engrave-fill":
             _check_polygons(ps, name, bed, err)

@@ -151,7 +151,9 @@ export async function buildJob(
     } else {
       const polylines = vectorPolylines(scene.objects, color);
       if (!polylines.length) continue;
-      const pass: VectorPass = { type: row.operation, ...common, polylines };
+      // Cuts free parts, so holes and inner parts go first; scores keep the shortest travel.
+      const order = row.operation === "cut" ? { insideFirst: true } : {};
+      const pass: VectorPass = { type: row.operation, ...common, ...order, polylines };
       passes.push(pass);
     }
   }

@@ -20,3 +20,12 @@ def test_editor_job_compiles() -> None:
     assert compiled.ops, "compiled to an empty command stream"
     types = {p["type"] for p in job["passes"]}
     assert {"engrave-image", "engrave-fill", "cut"} <= types
+
+
+def test_editor_cuts_inside_first() -> None:
+    job = json.loads(CONTRACT.read_text(encoding="utf-8"))
+    for p in job["passes"]:
+        if p["type"] == "cut":
+            assert p.get("insideFirst") is True
+        else:
+            assert "insideFirst" not in p  # scores don't drop parts
