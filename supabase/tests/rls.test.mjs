@@ -252,3 +252,11 @@ lu === 0 && ld === 0 ? ok('owners cannot edit or delete log rows') : bad('log ed
 await as(tea)
 const tu = (await db.query(`update public.job_log set job_name = 'edited'`)).affectedRows
 tu === 0 ? ok('teachers cannot edit log rows either') : bad('teacher edited log')
+
+// PostgREST embeds like `owner:profiles(...)` (website queue, kiosk agent) fail when a table has
+// two foreign keys to profiles ("more than one relationship was found").
+await db.exec(`reset role`)
+const fks = (await db.query(`select conrelid::regclass::text t, count(*)::int c from pg_constraint
+  where contype = 'f' and confrelid = 'public.profiles'::regclass and conrelid in ('public.jobs'::regclass, 'public.designs'::regclass)
+  group by 1`)).rows
+fks.every((r) => r.c === 1) ? ok('jobs and designs each have one link to profiles (embeds stay unambiguous)') : bad('profiles links ' + JSON.stringify(fks))
