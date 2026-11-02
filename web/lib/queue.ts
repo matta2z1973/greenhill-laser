@@ -54,7 +54,7 @@ export interface DuplicateJob {
 }
 
 const JOB_COLUMNS =
-  "id, name, owner_id, est_seconds, status, progress, stop_requested, error, queued_at, started_at, finished_at, thumbnail_path, job_path, queue_position, note, approved_at, owner:profiles(full_name, email), material:materials(name)";
+  "id, name, owner_id, est_seconds, status, progress, stop_requested, error, queued_at, started_at, finished_at, thumbnail_path, job_path, queue_position, note, approved_at, owner:profiles!jobs_owner_id_fkey(full_name, email), material:materials(name)";
 const THUMBS = "job-thumbs";
 export const MACHINE_ID = "lasersaur";
 

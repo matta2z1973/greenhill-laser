@@ -868,7 +868,7 @@ class SupabaseJobSource(JobSource):
     def list_queued(self) -> list[QueuedJob]:
         r = self._request("GET", "/rest/v1/jobs", params={
             "select": "id,name,queued_at,queue_position,est_seconds,error,note,"
-                      "owner:profiles(email,full_name),material:materials(name),"
+                      "owner:profiles!jobs_owner_id_fkey(email,full_name),material:materials(name),"
                       + self._APPROVAL_COLUMNS,
             "machine_id": f"eq.{self.machine_id}", "status": "eq.queued",
             "order": "queue_position.asc,queued_at.asc"})
@@ -963,7 +963,7 @@ class SupabaseJobSource(JobSource):
     def list_archive(self, since: datetime | None = None,
                      until: datetime | None = None) -> list[ArchivedJob]:
         params: list[tuple[str, str]] = [
-            ("select", "id,name,status,finished_at,error,owner:profiles(email,full_name),"
+            ("select", "id,name,status,finished_at,error,owner:profiles!jobs_owner_id_fkey(email,full_name),"
                        "material:materials(name)"),
             ("machine_id", f"eq.{self.machine_id}"), ("status", "in.(done,failed,canceled)"),
             ("order", "finished_at.desc.nullslast"), ("limit", str(ARCHIVE_LIMIT))]

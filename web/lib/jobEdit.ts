@@ -55,7 +55,7 @@ export async function loadJobForEdit(jobId: string): Promise<OpenedJob> {
   const sb = getSupabase();
   const { data, error } = await sb
     .from("jobs")
-    .select("id, name, owner_id, status, note, design_id, material_id, job_path, owner:profiles(full_name, email), material:materials(slug)")
+    .select("id, name, owner_id, status, note, design_id, material_id, job_path, owner:profiles!jobs_owner_id_fkey(full_name, email), material:materials(slug)")
     .eq("id", jobId)
     .maybeSingle();
   if (error) throw new Error(friendlyQueueError(error.message, "That job couldn't be loaded."));
