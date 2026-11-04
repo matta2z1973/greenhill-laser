@@ -4,13 +4,14 @@ import Link from "next/link";
 import { Icon } from "../ui/Icon";
 import { UserNav } from "./UserNav";
 
-export function Logo() {
+/** `textFrom="2xl"`: the name only on wide screens (the editor toolbar is crowded). */
+export function Logo({ textFrom = "sm" }: { textFrom?: "sm" | "2xl" }) {
   return (
-    <Link href="/" className="flex items-center gap-2 pr-2">
+    <Link href="/" title="Lasersaur" className="flex shrink-0 items-center gap-2 pr-2">
       <span className="grid h-8 w-8 place-items-center rounded-lg bg-teal-700 text-white">
         <Icon name="laser" className="h-5 w-5" />
       </span>
-      <span className="hidden text-sm font-semibold leading-tight sm:block">Lasersaur</span>
+      <span className={`hidden text-sm font-semibold leading-tight ${textFrom === "2xl" ? "2xl:block" : "sm:block"}`}>Lasersaur</span>
     </Link>
   );
 }

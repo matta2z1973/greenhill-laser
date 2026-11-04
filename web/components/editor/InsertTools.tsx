@@ -32,7 +32,7 @@ export function InsertTools({ disabled }: { disabled?: boolean }) {
   return (
     <>
       <div ref={ref} className="relative">
-        <Button variant="ghost" icon="shapes" onClick={() => setOpen(!open)} disabled={disabled} aria-expanded={open} title="Add a rectangle, circle, polygon or star">
+        <Button variant="ghost" icon="shapes" textFrom="wide" onClick={() => setOpen(!open)} disabled={disabled} aria-expanded={open} title="Add a rectangle, circle, polygon or star">
           Shapes
         </Button>
         {open && (
@@ -67,12 +67,13 @@ export function InsertTools({ disabled }: { disabled?: boolean }) {
           </div>
         )}
       </div>
-      <Button variant="ghost" icon="text" disabled={disabled} onClick={() => useView.getState().setTextEdit({ id: null })} title="Type text; the letters become shapes to cut, score or raster">
+      <Button variant="ghost" icon="text" textFrom="wide" disabled={disabled} onClick={() => useView.getState().setTextEdit({ id: null })} title="Type text; the letters become shapes to cut, score or raster">
         Text
       </Button>
       <Button
         variant={tool === "sheet" ? "primary" : "ghost"}
         icon="sheet"
+        textFrom="wide"
         aria-pressed={tool === "sheet"}
         disabled={disabled}
         onClick={() => setTool(tool === "sheet" ? "select" : "sheet")}
