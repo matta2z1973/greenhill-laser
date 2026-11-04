@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useUi } from "@/lib/editor/uiStore";
 import { useBed } from "@/lib/editor/bedStore";
 import { useEditor } from "@/lib/editor/store";
 import { useView } from "@/lib/editor/viewStore";
@@ -27,6 +28,19 @@ export function SheetPanel() {
   const [spacing, setSpacing] = useState(3);
   const [margin, setMargin] = useState(5);
   const [turn, setTurn] = useState(true);
+  const ref = useRef<HTMLDetailsElement>(null);
+  const reveal = useUi((s) => s.sheetReveal);
+
+  // Asked from the bed (right-click menu, or just after drawing): open, scroll to it, focus Width.
+  useEffect(() => {
+    if (!reveal) return;
+    if (ref.current) ref.current.open = true;
+    const t = setTimeout(() => {
+      ref.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      ref.current?.querySelector<HTMLInputElement>("[data-sheet-width] input")?.focus({ preventScroll: true });
+    }, 50);
+    return () => clearTimeout(t);
+  }, [reveal]);
 
   const fitOnBed = (w: number, h: number, x = sheet?.x ?? 0, y = sheet?.y ?? 0) => {
     const width = Math.min(w, bed.width);
@@ -35,7 +49,11 @@ export function SheetPanel() {
   };
 
   return (
-    <details className="group border-b border-stone-200" open>
+    <details
+      ref={ref}
+      className="group border-b border-stone-200"
+      open
+    >
       <summary className="flex cursor-pointer list-none items-center justify-between px-4 py-3 text-xs font-semibold uppercase tracking-wide text-stone-500">
         Material outline
         <span className="text-[10px] font-normal normal-case text-stone-400 group-open:hidden">show</span>
@@ -62,7 +80,9 @@ export function SheetPanel() {
             <div className="grid grid-cols-2 gap-2">
               <NumberField label="X" unit="mm" commitOn="blur" value={sheet.x} min={0} max={bed.width} decimals={1} onCommit={(x) => setSheet(fitOnBed(sheet.width, sheet.height, x, sheet.y))} />
               <NumberField label="Y" unit="mm" commitOn="blur" value={sheet.y} min={0} max={bed.height} decimals={1} onCommit={(y) => setSheet(fitOnBed(sheet.width, sheet.height, sheet.x, y))} />
-              <NumberField label="Width" unit="mm" commitOn="blur" value={sheet.width} min={5} max={bed.width} decimals={1} onCommit={(w) => setSheet(fitOnBed(w, sheet.height))} />
+              <div data-sheet-width>
+                <NumberField label="Width" unit="mm" commitOn="blur" value={sheet.width} min={5} max={bed.width} decimals={1} onCommit={(w) => setSheet(fitOnBed(w, sheet.height))} />
+              </div>
               <NumberField label="Height" unit="mm" commitOn="blur" value={sheet.height} min={5} max={bed.height} decimals={1} onCommit={(h) => setSheet(fitOnBed(sheet.width, h))} />
             </div>
             <select
@@ -105,6 +125,9 @@ export function SheetPanel() {
                 Remove outline
               </Button>
             </div>
+            <p className="text-xs text-stone-500">
+              Tip: right-click the bed to edit or remove the outline. Undo (Ctrl+Z) brings a removed one back.
+            </p>
           </>
         )}
       </div>

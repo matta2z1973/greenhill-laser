@@ -10,6 +10,7 @@ import { currentLevel, useEditor } from "@/lib/editor/store";
 import { contextObjects } from "@/lib/sceneTree";
 import { screenToBed, useView } from "@/lib/editor/viewStore";
 import { useBed } from "@/lib/editor/bedStore";
+import { useUi } from "@/lib/editor/uiStore";
 import { isOffBed } from "@/lib/scene";
 import { DesignObject } from "./DesignObject";
 import { StageCanvas } from "./StageCanvas";
@@ -302,7 +303,10 @@ export function useFabricStage(hostRef: RefObject<HTMLDivElement | null>, elRef:
         const view = useView.getState();
         view.setTool("select");
         host.style.cursor = idleCursor();
-        if (sheet.width >= 5 && sheet.height >= 5) useEditor.getState().setSheet(sheet);
+        if (sheet.width >= 5 && sheet.height >= 5) {
+          useEditor.getState().setSheet(sheet);
+          useUi.getState().revealSheet(); // show its size fields so it can be adjusted or removed
+        }
         else useEditor.getState().toast("info", "Drag on the bed from one corner of the material to the other to draw its outline.");
         return;
       }

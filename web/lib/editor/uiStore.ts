@@ -47,6 +47,9 @@ interface UiState {
   togglePanel(side: PanelSide): void;
   /** Open/closed panels for a first visit only (nothing remembered yet), e.g. the kiosk's smaller screen. */
   panelDefaults(defaults: Partial<Panels>): void;
+  /** Bumped to ask the Material outline section to show itself (opens the right panel too). */
+  sheetReveal: number;
+  revealSheet(): void;
 }
 
 export const useUi = create<UiState>()((set, get) => ({
@@ -60,6 +63,16 @@ export const useUi = create<UiState>()((set, get) => ({
       /* treat as nothing remembered */
     }
     if (!remembered) set({ panels: { ...get().panels, ...defaults } });
+  },
+  sheetReveal: 0,
+  revealSheet() {
+    const panels = get().panels;
+    if (!panels.right) {
+      const next = { ...panels, right: true };
+      writePanels(next);
+      set({ panels: next });
+    }
+    set({ sheetReveal: get().sheetReveal + 1 });
   },
   togglePanel(side) {
     const panels = { ...get().panels, [side]: !get().panels[side] };

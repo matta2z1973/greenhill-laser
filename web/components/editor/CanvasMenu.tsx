@@ -2,10 +2,11 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { currentLevel, useEditor } from "@/lib/editor/store";
+import { useUi } from "@/lib/editor/uiStore";
 import { useView } from "@/lib/editor/viewStore";
 import { canUngroup } from "@/lib/sceneTree";
 
-/** Right-click menu on the bed: group, stacking order, duplicate, delete. */
+/** Right-click menu on the bed: group, stacking order, duplicate, delete, and the material outline. */
 export function CanvasMenu() {
   const menu = useView((s) => s.menu);
   const setMenu = useView((s) => s.setMenu);
@@ -81,6 +82,15 @@ export function CanvasMenu() {
     { label: "Select all", keys: "Ctrl+A", on: s.selectAll, disabled: !children.length },
     { label: "Delete", keys: "Del", on: s.deleteSelected, disabled: !n },
   ];
+  // Material outline: easy to reach from the bed, first when nothing is selected.
+  if (scene.sheet) {
+    const sheetItems: Item[] = [
+      { label: "Edit material outline…", on: () => useUi.getState().revealSheet() },
+      { label: "Remove material outline", on: () => s.setSheet(null) },
+    ];
+    if (n) items.push("sep", ...sheetItems);
+    else items.unshift(...sheetItems, "sep");
+  }
 
   return (
     <div

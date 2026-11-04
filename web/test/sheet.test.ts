@@ -149,3 +149,27 @@ describe("shapes", () => {
     expect(Math.min(...rounded.map((p) => Math.hypot(p[0], p[1])))).toBeGreaterThan(1); // the corner is cut off
   });
 });
+
+describe("editing the material outline", () => {
+  beforeEach(() => useEditor.getState().newDesign());
+
+  it("changes size and can be removed, with undo bringing it back", () => {
+    const s = useEditor.getState();
+    s.setSheet({ x: 0, y: 0, width: 300, height: 200 });
+    s.setSheet({ x: 10, y: 20, width: 150, height: 100 });
+    expect(useEditor.getState().scene.sheet).toEqual({ x: 10, y: 20, width: 150, height: 100 });
+    s.setSheet(null);
+    expect(useEditor.getState().scene.sheet).toBeUndefined();
+    s.undo();
+    expect(useEditor.getState().scene.sheet).toEqual({ x: 10, y: 20, width: 150, height: 100 });
+  });
+
+  it("asking to edit it from the bed opens the right panel", async () => {
+    const { useUi } = await import("@/lib/editor/uiStore");
+    useUi.setState({ panels: { left: true, right: false } });
+    const before = useUi.getState().sheetReveal;
+    useUi.getState().revealSheet();
+    expect(useUi.getState().panels.right).toBe(true);
+    expect(useUi.getState().sheetReveal).toBe(before + 1);
+  });
+});
