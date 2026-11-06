@@ -33,7 +33,7 @@ def test_shipped_manifest_verifies() -> None:
     store = FirmwareStore()
     assert store.variant == "driveboardusb" and store.mcu == "atmega328p"
     assert [(v.version, v.label) for v in store.versions] == [
-        ("26.00", "limit back-off"), ("18.07", "original (restore)")]
+        ("26.01", "stop fix"), ("26.00", "limit back-off"), ("18.07", "original (restore)")]
     for v in store.versions:
         assert sha256(store.verified_hex(v.version)) == v.sha256
     avrdude, conf = store.verified_tools()
@@ -90,7 +90,7 @@ def test_manifest_problems(tmp_path: Path) -> None:
         FirmwareStore(tmp_path)
     d = copy_store(tmp_path)
     m = json.loads((d / "manifest.json").read_text())
-    m["versions"][0]["file"] = "..\\..\\evil.hex"
+    m["versions"][1]["file"] = "..\\..\\evil.hex"
     (d / "manifest.json").write_text(json.dumps(m))
     with pytest.raises(FirmwareError, match="bad file name"):
         FirmwareStore(d).verified_hex("26.00")

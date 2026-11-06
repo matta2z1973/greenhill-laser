@@ -3,6 +3,13 @@
   "mcu": "atmega328p",
   "versions": [
     {
+      "version": "26.01",
+      "file": "driveboardusb-26.01.hex",
+      "label": "stop fix",
+      "description": "26.00 plus a fix for Stop during a cut: the controller could lock up (answering status but running nothing until it was unplugged), and after stopping an engrave the first command was lost. Built from firmware/src with avr-gcc 7.3.0.",
+      "sha256": "db971f8e7966098cd2fa48111b0aeb6aed681e85173a153e82f35a394abe68c6"
+    },
+    {
       "version": "26.00",
       "file": "driveboardusb-26.00.hex",
       "label": "limit back-off",

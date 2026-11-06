@@ -77,7 +77,12 @@ inline void planner_line(double x, double y, double z, double feed_rate, uint8_t
     // good! We are well ahead of the robot. Rest here until buffer has room.
     // sleep_mode();
     protocol_idle();
+    // Greenhill (VERSION 2601): a stop empties the block buffer (head = tail = 0). With the
+    // head at the last slot, next_buffer_head is 0 and this loop never ended again, even
+    // after a resume: the controller answered status but ran nothing until reset.
+    if (stepper_stop_requested()) { return; }
   }
+  if (stepper_stop_requested()) { return; }  // a stop drops what's in flight
 
   // prepare to set up new block
   block_t *block = &block_buffer[block_buffer_head];
@@ -216,7 +221,12 @@ inline void planner_command(uint8_t type) {
     // good! We are well ahead of the robot. Rest here until buffer has room.
     // sleep_mode();
     protocol_idle();
+    // Greenhill (VERSION 2601): a stop empties the block buffer (head = tail = 0). With the
+    // head at the last slot, next_buffer_head is 0 and this loop never ended again, even
+    // after a resume: the controller answered status but ran nothing until reset.
+    if (stepper_stop_requested()) { return; }
   }
+  if (stepper_stop_requested()) { return; }  // a stop drops what's in flight
 
   // Prepare to set up new block
   block_t *block = &block_buffer[block_buffer_head];

@@ -231,7 +231,11 @@ inline uint8_t serial_protocol_read() {
           buffer_underrun_marked = true;
         }
         protocol_idle();
+        // Greenhill (VERSION 2601): a stop ends raster mode and the host stops sending.
+        // Waiting on here ate the first byte sent after the resume (often Home).
+        if (!raster_mode) { break; }
       }
+      if (!raster_mode) { break; }
       // read a byte from the rx buffer
       uint8_t data = serial_read();
       if (data == CMD_RASTER_DATA_END) {

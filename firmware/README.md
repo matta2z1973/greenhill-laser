@@ -18,10 +18,24 @@ the homing cycle (which disables the limits) can move it off. Now X1 only stops 
 −X and X2 only a step toward +X (Y and Z the same way), so the agent can step the head off a
 switch and keep its position. Everything else is unchanged: homing still stops on the switch
 it drives into, `homing_delimit` still backs off pressed switches with limits disabled, and
-the status report still lists every pressed switch. `VERSION` is 2600 in every
-`config.*.h`, so the agent's `BACKOFF_MIN_FIRMWARE = 26.0` check enables the back-off.
+the status report still lists every pressed switch. `VERSION` was 2600 in every
+`config.*.h` (2601 now, below), so the agent's `BACKOFF_MIN_FIRMWARE = 26.0` check enables the back-off.
 
 See [`docs/firmware.md`](../docs/firmware.md) for flashing, restoring and what to check.
+
+## Greenhill change (VERSION 2601, reported as "26.01")
+
+Two fixes for **Stop during a job** (`planner.c`, `serial.c`), on top of 26.00:
+
+- **Lock-up after Stop.** During a cut the planner's block buffer is full, so the protocol
+  loop waits in `planner_line` / `planner_command` for a free slot. A stop empties the
+  buffer (head = tail = 0). If the head was on the last slot, the slot being waited for was
+  0, so the wait never ended, even after a resume: the controller kept answering status
+  but ran nothing (Home, jobs) until it was reset or unplugged. About 1 stop in 14 hit it.
+  Now the wait gives up when a stop is requested and the block is dropped.
+- **Lost command after stopping an engrave.** Stopping a raster line left the protocol loop
+  waiting for raster data that never came; the first byte after the resume (often Home)
+  was eaten as raster data. Now the wait ends when the stop clears raster mode.
 
 ## Building
 
