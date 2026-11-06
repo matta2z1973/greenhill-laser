@@ -11,11 +11,12 @@ import { create } from "zustand";
 import { IDENTITY, multiply, translate, type Mat } from "../geometry";
 import { BUILTIN_MATERIALS, DEFAULT_MATERIAL_ID, getMaterial, type Material } from "../materials";
 import { colorName } from "../import/color";
+import { connectedIds, sameColorIds } from "../selectRelated";
 import { applyMaterial, colorsIn, moveRow, recolor, sortByRank, syncOperations, unusedColor, withOperation } from "../operations";
 import { emptyScene, newId, objectsBounds, type OperationRow, type OperationType, type Scene, type SceneObject, type Sheet } from "../scene";
 import { arrangeInSheet } from "../arrange/pack";
 import { combineObjects, offsetObjects, type BooleanOp, type JoinStyle } from "../geometry/clip";
-import { cloneWithNewIds, groupObjects, levelOf, replaceLevel, restack, toLocal, ungroupObjects, worldView, type Restack } from "../sceneTree";
+import { canUngroup, cloneWithNewIds, groupObjects, levelOf, replaceLevel, restack, toLocal, ungroupObjects, worldView, type Restack } from "../sceneTree";
 
 const HISTORY_LIMIT = 100;
 /** Edits with the same key within this window merge into one undo step (e.g. typing "1200"). */
@@ -48,6 +49,10 @@ interface EditorState {
   redo(): void;
   setSelection(ids: string[]): void;
   selectAll(): void;
+  /** Add everything touching the selection (and touching those, and so on). */
+  selectConnected(): void;
+  /** Add everything drawn in a color of the selection: the same laser step. */
+  selectSamePath(): void;
   addObjects(objs: SceneObject[]): void;
   /** World (bed) matrices for objects at the current level. */
   updateMatrices(update: Record<string, Mat>, coalesceKey?: string): void;
@@ -99,6 +104,12 @@ function validFocus(objects: SceneObject[], focus: string[]): string[] {
 }
 
 /** The level being edited, with its parent's world matrix. */
+/** Imported files arrive as one piece; the select-related actions work on separate pieces. */
+const onePieceHint = (s: Pick<EditorState, "scene" | "selection" | "focus">) =>
+  currentLevel(s).children.some((o) => s.selection.includes(o.id) && canUngroup(o))
+    ? " It's one piece made of several shapes (an imported file usually is): Ungroup it (Ctrl+Shift+G) to select its parts separately."
+    : "";
+
 export function currentLevel(s: Pick<EditorState, "scene" | "focus">) {
   return levelOf(s.scene.objects, s.focus) ?? { children: s.scene.objects, parentWorld: IDENTITY };
 }
@@ -178,6 +189,24 @@ export const useEditor = create<EditorState>()((set, get) => {
 
     selectAll() {
       set({ selection: currentLevel(get()).children.map((o) => o.id) });
+    },
+
+    selectConnected() {
+      const { children, parentWorld } = currentLevel(get());
+      const before = get().selection.length;
+      const ids = connectedIds(children, parentWorld, get().selection);
+      set({ selection: ids });
+      const added = ids.length - before;
+      get().toast("info", added ? `Added ${added} touching ${added === 1 ? "design" : "designs"} to the selection.` : `Nothing else touches it.${onePieceHint(get())}`);
+    },
+
+    selectSamePath() {
+      const before = get().selection.length;
+      const ids = sameColorIds(currentLevel(get()).children, get().selection);
+      set({ selection: ids });
+      const added = ids.length - before;
+      const names = colorsIn(selectedObjects(get())).map(colorName).join(" / ");
+      get().toast("info", added ? `Added ${added} more on the same path (${names}).` : `Nothing else is on the same path (${names}).${onePieceHint(get())}`);
     },
 
     addObjects(objs) {

@@ -80,6 +80,8 @@ export function CanvasMenu() {
     "sep",
     { label: "Duplicate", keys: "Ctrl+D", on: s.duplicateSelected, disabled: !n },
     { label: "Select all", keys: "Ctrl+A", on: s.selectAll, disabled: !children.length },
+    { label: "Select all connected", on: s.selectConnected, disabled: !n },
+    { label: "Select all of same path", on: s.selectSamePath, disabled: !picked.some((o) => o.kind !== "image") },
     { label: "Delete", keys: "Del", on: s.deleteSelected, disabled: !n },
   ];
   // Material outline: easy to reach from the bed, first when nothing is selected.
