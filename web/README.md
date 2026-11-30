@@ -46,7 +46,7 @@ and sends signed-out visitors to `/login?next=…`.
 
 ### The laser PC account
 
-The laser PC stays signed in as the `machine` account (`innovation@greenhill.org`) so anyone at the
+The laser PC stays signed in as the `machine` account (a shared school address) so anyone at the
 laser can open and change a waiting job. It signs in with an email code like everyone else, shows
 as **Laser PC** in the header, can use the editor, `/queue` (with **Edit** on waiting jobs) and
 `/edit`, but not `/admin`. On `/queue`, teachers and the laser PC get **Edit** on any waiting job

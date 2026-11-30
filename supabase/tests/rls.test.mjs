@@ -28,7 +28,7 @@ async function expectErr(sql, m) { try { await db.exec(sql); bad(m + ' (no error
 // signup
 await expectErr(`insert into auth.users (email) values ('kid@gmail.com')`, 'non-greenhill signup blocked')
 const ins = async (e) => (await db.query(`insert into auth.users (email) values ($1) returning id`, [e])).rows[0].id
-const stu = await ins('Student@Greenhill.org'), stu2 = await ins('other@greenhill.org'), tea = await ins('teacher@greenhill.org'), mac = await ins('abbondanziom+laser@greenhill.org')
+const stu = await ins('Student@Greenhill.org'), stu2 = await ins('other@greenhill.org'), tea = await ins('teacher@greenhill.org'), mac = await ins('laser-pc@greenhill.org')
 const n = (await db.query(`select count(*)::int c from public.profiles`)).rows[0].c; n === 4 ? ok('profiles created') : bad('profiles ' + n)
 // admin (no uid) promotes
 await db.exec(`update public.profiles set role='teacher' where id='${tea}'; update public.profiles set role='machine' where id='${mac}'`); ok('admin promotion with no uid')
