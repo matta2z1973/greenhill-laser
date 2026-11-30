@@ -3,6 +3,10 @@
 One-time setup of the machine agent on the Windows PC connected to the Lasersaur by USB.
 Takes about 20 minutes. The old driveboardapp stays installed as a fallback.
 
+Written for Greenhill's laser PC. Setting up your own Lasersaur? Do
+[Set up your own](set-up-your-own.md) first; it says what to do instead of the setup zip, and
+where this guide says greenhill-laser.vercel.app, use your own website.
+
 ## Before you start
 
 - The setup zip (`greenhill-laser-agent.zip`). It contains the agent and its settings file,
@@ -135,7 +139,7 @@ laser power wiring), the Driveboard's 5 V supply, and grounding.
 ## Updating later
 
 Either unzip a newer `greenhill-laser-agent.zip` over `C:\GreenhillLaser` (keep your
-`profile.local.json`), or, if the PC has git and access to the private GitHub repo, clone it
+`profile.local.json`), or, if the PC has git, clone the GitHub repo
 once to `C:\GreenhillLaser` and `git pull` to update. Then run `install.bat` again and restart
 the PC (or close the agent window and double-click the shortcut).
 
