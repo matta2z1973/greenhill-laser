@@ -998,7 +998,10 @@ class SupabaseJobSource(JobSource):
         if not r.json():
             raise JobSourceError("A running job can't be deleted; stop it first")
         # Files are best effort: an orphan file is harmless, a half-deleted queue is not.
-        for bucket, key in (("jobs", row.get("job_path")), ("job-thumbs", row.get("thumbnail_path"))):
+        job_path = row.get("job_path")
+        # the website stores the editor scene next to the job file (jobScenePath in queueModel.ts)
+        scene_path = job_path[:-5] + ".scene.json" if job_path and job_path.endswith(".json") else None
+        for bucket, key in (("jobs", job_path), ("jobs", scene_path), ("job-thumbs", row.get("thumbnail_path"))):
             if key:
                 try:
                     self._request("DELETE", f"/storage/v1/object/{bucket}/{quote(key)}")

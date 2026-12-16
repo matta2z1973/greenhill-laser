@@ -202,6 +202,14 @@ describe("buildJob with cut and fill options", () => {
     expect(validateJob(job, LASERSAUR)).toEqual([]);
   });
 
+  it("a minus kerf shrinks outlines and grows holes (looser fit)", async () => {
+    const job = await buildJob(scene([part]), [row("#FF0000", "cut", { kerf: -0.2 })], { bakeImage: fakeBaker });
+    const loops = vectorPass(job.passes[0]).polylines.filter((p) => p.length > 2);
+    expect(ringsArea(loops)).toBeCloseTo(19.8 * 19.8 - 10.2 * 10.2, 3);
+    expect(bounds(loops)).toEqual({ minX: 100.1, minY: 100.1, maxX: 119.9, maxY: 119.9 });
+    expect(stepSummary(row("#F00", "cut", { kerf: -0.1 }))).toContain("kerf -0.1 mm");
+  });
+
   it("tabs are applied after kerf", async () => {
     const job = await buildJob(scene([part]), [row("#FF0000", "cut", { kerf: 0.2, tabs: { count: 4, width: 1 } })], { bakeImage: fakeBaker });
     const pls = vectorPass(job.passes[0]).polylines;

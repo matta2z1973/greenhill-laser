@@ -93,6 +93,12 @@ export function jobFromRow(r: JobRow): QueueJob {
 
 export const jobFilePath = (uid: string, jobId: string) => `${uid}/${jobId}.json`;
 export const jobThumbPath = (uid: string, jobId: string) => `${uid}/${jobId}.png`;
+/**
+ * The editor scene the job was built from, stored next to its job file. Editing a queued job
+ * opens this, so it shows exactly what was queued (step settings such as kerf included), even
+ * when the design was changed after its last save or never saved.
+ */
+export const jobScenePath = (jobPath: string) => jobPath.replace(/\.json$/, "") + ".scene.json";
 
 /** The row a student inserts. RLS only accepts their own row, status 'queued', progress 0. */
 export function buildJobRow(input: {

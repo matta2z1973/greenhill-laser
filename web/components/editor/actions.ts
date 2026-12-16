@@ -196,7 +196,7 @@ export async function queueJob(ask: (dup: DuplicateJob) => Promise<DuplicateChoi
         estimatedSeconds: Math.round(estimateJob(job, currentProfile()).totalSeconds),
         settings: jobSettings(scene.objects, scene.operations, job),
       },
-      { replaceJobId, thumbnail: await renderThumbnail(scene, { width: 720, height: 480 }).catch(() => null) },
+      { replaceJobId, scene, thumbnail: await renderThumbnail(scene, { width: 720, height: 480 }).catch(() => null) },
     );
     const link = { href: "/queue", label: "See the queue" };
     if (queued.replaceFailed) {
@@ -254,6 +254,7 @@ export async function updateEditedJob(): Promise<string[]> {
       estSeconds: Math.round(estimateJob(job, currentProfile()).totalSeconds),
       thumbnail: await renderThumbnail(scene, { width: 720, height: 480 }).catch(() => null),
       settings: jobSettings(scene.objects, scene.operations, job),
+      scene,
     });
     // In the kiosk's Edit tab: the kiosk loads the new copy and reopens it here.
     if (ctx.embedded) tellKiosk({ type: "lasersaur:saved", jobId: newId });

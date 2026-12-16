@@ -204,3 +204,10 @@ describe("job log", () => {
     expect(line).toContain("1 min 30 s");
   });
 });
+
+describe("queued scene snapshot", () => {
+  it("sits next to the job file", async () => {
+    const { jobScenePath, jobFilePath } = await import("@/lib/queueModel");
+    expect(jobScenePath(jobFilePath("u1", "j1"))).toBe("u1/j1.scene.json");
+  });
+});

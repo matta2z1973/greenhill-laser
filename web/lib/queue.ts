@@ -17,6 +17,7 @@ import {
   friendlyQueueError,
   jobFilePath,
   jobFromRow,
+  jobScenePath,
   jobThumbPath,
   type ArchiveRange,
   type JobAction,
@@ -26,7 +27,7 @@ import {
   type QueueJob,
 } from "./queueModel";
 import { designExists } from "./storage";
-import { newId } from "./scene";
+import { newId, type Scene } from "./scene";
 import { getSupabase, requireUserId } from "./supabase/client";
 
 export interface DesignMeta {
@@ -71,7 +72,7 @@ export async function findMyQueuedCopy(name: string): Promise<DuplicateJob | nul
  * Upload the job file first, then insert the row (the agent never sees a row without a file).
  * With `replaceJobId` the new job takes that waiting job's place in line and the old one is canceled.
  */
-export async function submitJob(job: GreenhillJob, meta: DesignMeta, opts: { replaceJobId?: string; thumbnail?: Blob | null } = {}): Promise<QueuedJob> {
+export async function submitJob(job: GreenhillJob, meta: DesignMeta, opts: { replaceJobId?: string; thumbnail?: Blob | null; scene?: Scene } = {}): Promise<QueuedJob> {
   const sb = getSupabase();
   const uid = await requireUserId();
   const id = newId();
@@ -82,6 +83,7 @@ export async function submitJob(job: GreenhillJob, meta: DesignMeta, opts: { rep
     upsert: false,
   });
   if (up.error) throw new Error(friendlyQueueError(up.error.message, "The job couldn't be uploaded."));
+  if (opts.scene) await uploadJobScene(path, opts.scene);
 
   // Jobs may only reference designs that were saved; unsaved work is queued without a link.
   const [designId, materialId] = await Promise.all([
@@ -94,7 +96,7 @@ export async function submitJob(job: GreenhillJob, meta: DesignMeta, opts: { rep
   const row = buildJobRow({ id, uid, name: meta.designName || job.name, designId, materialId, estSeconds: meta.estimatedSeconds ?? null, hasThumbnail, settings: meta.settings });
   const { error } = await sb.from("jobs").insert(row);
   if (error) {
-    await sb.storage.from("jobs").remove([path]); // don't leave an orphan file behind
+    await sb.storage.from("jobs").remove([path, jobScenePath(path)]); // don't leave orphan files behind
     if (hasThumbnail) await sb.storage.from(THUMBS).remove([jobThumbPath(uid, id)]);
     throw new Error(friendlyQueueError(error.message, "The job couldn't be queued."));
   }
@@ -146,6 +148,17 @@ export async function listArchive(range: ArchiveRange): Promise<QueueJob[]> {
   return (data as unknown as JobRow[]).map(jobFromRow);
 }
 
+/**
+ * Store the scene a job was built from next to its file (see jobScenePath). Best effort: without
+ * it, editing falls back to the saved design or the job file, as before.
+ */
+export async function uploadJobScene(jobPath: string, scene: Scene): Promise<void> {
+  await getSupabase()
+    .storage.from("jobs")
+    .upload(jobScenePath(jobPath), new Blob([JSON.stringify(scene)], { type: "application/json" }), { contentType: "application/json", upsert: true })
+    .catch(() => undefined);
+}
+
 /** Delete a job (not one that is cutting) and its files. RLS decides who may. */
 export async function deleteJob(job: QueueJob): Promise<void> {
   const sb = getSupabase();
@@ -155,7 +168,7 @@ export async function deleteJob(job: QueueJob): Promise<void> {
   if (!row) throw new Error("That job couldn't be deleted. It may be cutting right now, or it isn't yours.");
   // Best effort: an orphan file is harmless.
   await Promise.all([
-    sb.storage.from("jobs").remove([row.job_path]),
+    sb.storage.from("jobs").remove([row.job_path, jobScenePath(row.job_path)]),
     row.thumbnail_path ? sb.storage.from(THUMBS).remove([row.thumbnail_path]) : null,
   ]).catch(() => undefined);
 }

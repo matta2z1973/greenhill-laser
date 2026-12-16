@@ -47,7 +47,7 @@ function stepOf(row: OperationRow, objects: SceneObject[]): StepSettings | null 
   const base = { label: rowLabel(row, objects), speed: row.speed, power: row.power, passes: Math.max(1, row.passes || 1) };
   if (row.operation === "cut") {
     const s: StepSettings = { op: "cut", ...base };
-    if (row.kerf && row.kerf > 0) s.kerf = row.kerf;
+    if (row.kerf) s.kerf = row.kerf;
     if (tabsActive(row.tabs)) s.tabs = row.tabs.count;
     return s;
   }

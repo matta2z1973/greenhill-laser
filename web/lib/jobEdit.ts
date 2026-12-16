@@ -8,8 +8,9 @@ import type { JobSettings } from "./jobSettings";
 import { sceneFromJob } from "./job/rebuild";
 import { friendlyReplaceError, isWaiting, replaceVia, type Viewer } from "./jobEditModel";
 import { DEFAULT_MATERIAL_ID } from "./materials";
-import { buildJobRow, friendlyQueueError, jobFilePath, jobThumbPath, type JobStatus } from "./queueModel";
-import { newId, type Scene } from "./scene";
+import { uploadJobScene } from "./queue";
+import { buildJobRow, friendlyQueueError, jobFilePath, jobScenePath, jobThumbPath, type JobStatus } from "./queueModel";
+import { migrateScene, newId, type Scene } from "./scene";
 import { loadDesign } from "./storage";
 import { getSupabase, requireUserId } from "./supabase/client";
 
@@ -78,6 +79,14 @@ export async function loadJobForEdit(jobId: string): Promise<OpenedJob> {
     throw new JobNotWaitingError(`“${job.name}” is no longer waiting (it has started, finished or been canceled), so it can't be edited.`);
   }
 
+  // The exact scene that was queued, when the job has one (queued after Dec 2026).
+  const snap = await sb.storage.from("jobs").download(jobScenePath(job.jobPath)).catch(() => null);
+  if (snap && !snap.error && snap.data) {
+    const queued = migrateScene(JSON.parse(await snap.data.text()));
+    // A fresh scene id: this copy must never be saved over the student's design.
+    if (queued) return { job, scene: { ...queued, id: newId(), name: job.name }, source: "design" };
+  }
+
   let notice: string | undefined;
   if (job.designId) {
     try {
@@ -104,7 +113,7 @@ export async function replaceEditedJob(
   original: EditableJob,
   edited: GreenhillJob,
   viewer: Viewer,
-  extras: { name: string; estSeconds: number | null; thumbnail: Blob | null; settings?: JobSettings | null },
+  extras: { name: string; estSeconds: number | null; thumbnail: Blob | null; settings?: JobSettings | null; scene?: Scene },
 ): Promise<string> {
   const via = replaceVia(viewer, original.ownerId);
   if (!via) throw new Error("Only the job's owner, the laser PC or a teacher can change this job.");
@@ -117,8 +126,9 @@ export async function replaceEditedJob(
   const up = await sb.storage.from("jobs").upload(path, new Blob([JSON.stringify(edited)], { type: "application/json" }), { contentType: "application/json", upsert: false });
   if (up.error) throw new Error(friendlyQueueError(up.error.message, "The edited job couldn't be uploaded."));
   const hasThumb = !!extras.thumbnail && !(await sb.storage.from("job-thumbs").upload(thumbPath, extras.thumbnail, { contentType: "image/png", upsert: false })).error;
+  if (extras.scene) await uploadJobScene(path, extras.scene);
   const cleanup = async () => {
-    await sb.storage.from("jobs").remove([path]);
+    await sb.storage.from("jobs").remove([path, jobScenePath(path)]);
     if (hasThumb) await sb.storage.from("job-thumbs").remove([thumbPath]);
   };
 

@@ -127,11 +127,11 @@ function CutOptions({ row, patchRow }: { row: OperationRow; patchRow(patch: Part
   return (
     <div className="mt-3 border-t border-stone-100 pt-2">
       <div className="grid grid-cols-3 gap-2">
-        <NumberField label="Kerf" unit="mm" value={row.kerf ?? 0} min={0} max={1} step={0.05} decimals={3} onCommit={(v) => patchRow({ kerf: v > 0 ? v : undefined }, "kerf")} />
+        <NumberField label="Kerf" unit="mm" value={row.kerf ?? 0} min={-1} max={1} step={0.05} decimals={3} onCommit={(v) => patchRow({ kerf: v !== 0 ? v : undefined }, "kerf")} />
         <NumberField label="Tabs" value={count} min={0} max={20} integer decimals={0} onCommit={(v) => setTabs(v, width)} />
         <NumberField label="Tab width" unit="mm" value={width} min={0.1} max={5} step={0.1} decimals={2} disabled={count === 0} onCommit={(v) => setTabs(count, v)} />
       </div>
-      <p className="mt-1 text-[11px] text-stone-500">Kerf: beam width; parts come out the size you drew. Typical 0.1–0.2 mm.</p>
+      <p className="mt-1 text-[11px] text-stone-500">Kerf: beam width, so parts come out the size you drew (typical 0.1–0.2 mm). A minus value does the opposite: parts a little smaller, holes a little bigger, for a looser fit.</p>
       <p className="text-[11px] text-stone-500">Tabs: small uncut bridges that hold parts in the sheet. 0 = off.</p>
     </div>
   );

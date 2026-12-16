@@ -60,7 +60,8 @@ interface CutGeometry {
 
 export function cutGeometry(row: Pick<OperationRow, "operation" | "kerf" | "tabs">): CutGeometry | undefined {
   if (row.operation !== "cut") return undefined;
-  const kerf = Number.isFinite(row.kerf) && (row.kerf as number) > 0 ? (row.kerf as number) : 0;
+  // + grows outlines (holes shrink) by kerf/2; − shrinks them (holes grow), for a looser fit
+  const kerf = Number.isFinite(row.kerf) && row.kerf !== 0 ? (row.kerf as number) : 0;
   const tabs = tabsActive(row.tabs) ? row.tabs : undefined;
   return kerf || tabs ? { kerf, tabs } : undefined;
 }

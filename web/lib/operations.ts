@@ -110,7 +110,7 @@ export function stepSummary(row: SummaryRow): string {
     if (row.photo?.mode === "dither") parts.push("dithered");
   }
   if (row.operation === "cut") {
-    if (row.kerf && row.kerf > 0) parts.push(`kerf ${row.kerf} mm`);
+    if (row.kerf) parts.push(`kerf ${row.kerf} mm`);
     if (tabsActive(row.tabs)) parts.push(`${row.tabs.count} tab${row.tabs.count === 1 ? "" : "s"}`);
   }
   if (row.passes > 1) parts.push(`${row.passes} passes`);
