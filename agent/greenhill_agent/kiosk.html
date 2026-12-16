@@ -134,6 +134,16 @@
   #modal-pin { font-size: 22px; padding: 10px 12px; }
   #queue-panel { transition: background .15s, box-shadow .15s; }
   #queue-panel.over { background: rgba(31,157,85,.14); box-shadow: inset 0 0 0 4px var(--go-hi); }
+  /* select mode: tap tiles to tick them, then delete them together */
+  .pick { width: 30px; height: 30px; flex: none; display: grid; place-items: center; border-radius: 8px; border: 3px solid #6b7785; color: transparent; font-weight: 900; font-size: 20px; }
+  .wrap.picked .tile { background: #173a5c; box-shadow: inset 0 0 0 3px #9cd1ff; }
+  .wrap.picked .pick { background: #9cd1ff; border-color: #9cd1ff; color: #0c1a2a; }
+  .selecting .tile { cursor: pointer; }
+  .selecting .grip { visibility: hidden; }
+  #selbar { background: #173a5c; border-radius: 10px; padding: 6px 10px; justify-content: flex-start; }
+  #selbar .grow { flex: 1; }
+  #selbar #seldelete { background: var(--stop); font-weight: 800; }
+  #selbar #seldelete:disabled { opacity: .45; }
   #slot { position: fixed; z-index: 40; height: 6px; border-radius: 3px; background: var(--go-hi); pointer-events: none; box-shadow: 0 0 12px rgba(38,192,106,.8); }
 
   /* archive filters */
@@ -219,10 +229,19 @@
   <div id="jobs" role="tabpanel" class="jobs">
     <div class="col">
       <section class="panel listpanel" id="queue-panel">
-        <div class="row"><h2>Queue</h2><button class="small" id="refresh">Refresh</button></div>
+        <div class="row"><h2>Queue</h2><span class="row" style="gap:8px">
+          <button class="small" id="selectmode" title="Tick several jobs, in the queue or the archive, to delete them together">Select</button>
+          <button class="small" id="refresh">Refresh</button></span></div>
+        <div class="row" id="selbar" hidden>
+          <strong id="selcount">0 selected</strong><span class="grow"></span>
+          <button class="small" id="selall">Select all</button>
+          <button class="small" id="selnone">Clear</button>
+          <button class="small" id="seldelete" disabled>Delete</button>
+          <button class="small" id="seldone">Done</button>
+        </div>
         <p class="note" id="sourcenote" hidden></p>
         <ol id="queue" class="tiles"></ol>
-        <p class="hint">Drag a job into the green box, then press START. Drag up or down to reorder; swipe left to delete.</p>
+        <p class="hint">Newest at the top; number 1 is next. Drag a job into the green box, then press START. Drag up or down to reorder; swipe left to delete.</p>
       </section>
       <section class="panel listpanel" id="archive-panel">
         <div class="row">
@@ -330,6 +349,8 @@ let state = null;
 let lastStartKey = 0;
 let gesture = null;          // drag/swipe in progress: pauses list re-rendering
 let queueKey = "", dropKey = "", archiveKey = "";
+let selecting = false;        // select mode: taps tick tiles for deleting together
+const picked = new Set();     // ticked job ids
 
 async function post(path) {
   try {
@@ -673,9 +694,10 @@ function renderDrop(s) {
 function tileHtml(j, opts) {
   const meta = [j.submitted_by || (isDriveJob(j.id) ? "" : "unknown sender"), j.material, j.est_time && "about " + j.est_time,
                 time(opts.archive ? j.finished_at : j.submitted_at)].filter(Boolean).map(esc).join(" · ");
-  return `<li class="wrap" data-id="${esc(j.id)}">` +
+  return `<li class="wrap${picked.has(j.id) ? " picked" : ""}" data-id="${esc(j.id)}">` +
     `<button class="del" data-del="${esc(j.id)}" tabindex="-1">Delete</button>` +
     `<div class="tile">` +
+      (selecting ? `<span class="pick" aria-hidden="true">✓</span>` : "") +
       (opts.archive ? "" : `<span class="num">${opts.n}</span>`) +
       `<div class="thumb" data-thumb="${esc(j.id)}" style="background-image:url('${thumbUrl(j.id)}')"></div>` +
       `<div class="info"><div class="name">${esc(j.name)}</div><div class="meta">${srcTag(j.id)}${meta}</div>` +
@@ -695,7 +717,8 @@ function renderQueue(s) {
   if (key === queueKey) return;
   queueKey = key;
   const q = document.getElementById("queue");
-  q.innerHTML = s.queue.length ? s.queue.map((j, i) => tileHtml(j, { n: i + 1 })).join("")
+  // newest at the top; the number is still the place in line (1 = next)
+  q.innerHTML = s.queue.length ? [...s.queue].reverse().map((j, i) => tileHtml(j, { n: s.queue.length - i })).join("")
     : `<li class="muted">Nothing queued.</li>`;
   wireTiles(q, "queue");
 }
@@ -747,6 +770,67 @@ function closeOpen(except) {
 }
 document.addEventListener("pointerdown", (e) => { if (!e.target.closest(".wrap")) closeOpen(); });
 
+// ---- select mode: tick several jobs (queue or archive) and delete them together ------------
+const shownIds = () => [...document.querySelectorAll("#queue .wrap[data-id], #archive .wrap[data-id]")].map(li => li.dataset.id);
+function updateSelbar() {
+  const n = shownIds().filter(id => picked.has(id)).length;
+  document.getElementById("selcount").textContent = `${n} selected`;
+  const del = document.getElementById("seldelete");
+  del.disabled = n === 0;
+  del.textContent = n ? `Delete ${n}` : "Delete";
+}
+function togglePick(li) {
+  const id = li.dataset.id;
+  if (!picked.delete(id)) picked.add(id);
+  li.classList.toggle("picked", picked.has(id));
+  updateSelbar();
+}
+function setSelecting(on) {
+  selecting = on;
+  picked.clear();
+  closeOpen();
+  document.getElementById("selbar").hidden = !on;
+  document.getElementById("selectmode").hidden = on;
+  document.getElementById("jobs").classList.toggle("selecting", on);
+  queueKey = ""; archiveKey = "";
+  if (state) render(state);
+  loadArchive();
+  updateSelbar();
+}
+document.getElementById("selectmode").onclick = (e) => { e.currentTarget.blur(); setSelecting(true); };
+document.getElementById("seldone").onclick = (e) => { e.currentTarget.blur(); setSelecting(false); };
+document.getElementById("selall").onclick = (e) => {
+  e.currentTarget.blur();
+  shownIds().forEach(id => picked.add(id));
+  document.querySelectorAll("#queue .wrap[data-id], #archive .wrap[data-id]").forEach(li => li.classList.add("picked"));
+  updateSelbar();
+};
+document.getElementById("selnone").onclick = (e) => {
+  e.currentTarget.blur();
+  picked.clear();
+  document.querySelectorAll(".wrap.picked").forEach(li => li.classList.remove("picked"));
+  updateSelbar();
+};
+document.getElementById("seldelete").onclick = async (e) => {
+  const btn = e.currentTarget;
+  btn.blur();
+  const ids = shownIds().filter(id => picked.has(id));
+  if (!ids.length || !(await confirmBox(`Delete ${ids.length} job${ids.length === 1 ? "" : "s"}? This can't be undone.`, "Delete"))) return;
+  btn.disabled = true;
+  btn.textContent = "Deleting…";
+  let done = 0;
+  for (const id of ids) {
+    const body = await post("/api/delete/" + encodeURIComponent(id));
+    if (body && body.ok) { done++; picked.delete(id); }
+  }
+  queueKey = ""; archiveKey = "";
+  if (state) render(state);
+  await loadArchive();
+  updateSelbar();
+  if (done < ids.length) showMsg(`Deleted ${done} of ${ids.length} jobs. The rest couldn't be deleted (a job that is cutting must be stopped first).`, true);
+  else showMsg(`Deleted ${done} job${done === 1 ? "" : "s"}.`);
+};
+
 function wireTiles(list, kind) {
   list.querySelectorAll("[data-edit]").forEach(btn => btn.onclick = (e) => {
     e.stopPropagation(); e.currentTarget.blur(); openEditor(btn.dataset.edit);
@@ -773,8 +857,13 @@ function wireTiles(list, kind) {
     });
   });
   list.querySelectorAll(".tile").forEach(tile => {
+    tile.addEventListener("click", (e) => {
+      if (!selecting || e.target.closest("button")) return;
+      e.stopPropagation();  // not the thumbnail preview
+      togglePick(tile.parentElement);
+    });
     tile.addEventListener("pointerdown", (e) => {
-      if (e.button !== 0 || e.target.closest("button")) return;
+      if (selecting || e.button !== 0 || e.target.closest("button")) return;
       gesture = { tile, id: tile.parentElement.dataset.id, x0: e.clientX, y0: e.clientY, mode: null,
                   base: tile === openTile ? SWIPE_OPEN : 0, kind, pointerId: e.pointerId };
     });
@@ -794,7 +883,7 @@ function dropTarget(g, x, y) {
   return null;
 }
 
-/** Index the dragged queue tile would take, from the pointer's height over the other tiles. */
+/** Place in line (0 = next) the dragged queue tile would take, from the pointer's height over the other tiles. */
 function queueSlot(g, y) {
   const others = [...document.querySelectorAll("#queue .tile")].filter(t => t !== g.tile);
   let i = 0;
@@ -806,7 +895,7 @@ function queueSlot(g, y) {
   else if (i < others.length) lineY = others[i].getBoundingClientRect().top - 5;
   else lineY = others[others.length - 1].getBoundingClientRect().bottom + 2;
   Object.assign(slot.style, { left: list.left + "px", width: list.width + "px", top: lineY + "px" });
-  return i;
+  return others.length - i;  // the list is shown newest first: convert to place in line (0 = next)
 }
 
 document.addEventListener("pointermove", (e) => {

@@ -173,6 +173,23 @@ export async function deleteJob(job: QueueJob): Promise<void> {
   ]).catch(() => undefined);
 }
 
+/**
+ * Delete several jobs at once (teachers). Jobs that are cutting, or that the viewer may not
+ * delete, are left alone; returns how many were deleted.
+ */
+export async function deleteJobs(ids: string[]): Promise<number> {
+  if (!ids.length) return 0;
+  const sb = getSupabase();
+  const { data, error } = await sb.from("jobs").delete().in("id", ids).not("status", "in", "(running,paused)").select("job_path, thumbnail_path");
+  if (error) throw new Error(friendlyQueueError(error.message, "The jobs couldn't be deleted."));
+  const rows = (data as { job_path: string; thumbnail_path: string | null }[] | null) ?? [];
+  const files = rows.flatMap((r) => [r.job_path, jobScenePath(r.job_path)]);
+  const thumbs = rows.map((r) => r.thumbnail_path).filter((p): p is string => !!p);
+  // Best effort: an orphan file is harmless.
+  await Promise.all([files.length ? sb.storage.from("jobs").remove(files) : null, thumbs.length ? sb.storage.from(THUMBS).remove(thumbs) : null]).catch(() => undefined);
+  return rows.length;
+}
+
 const thumbCache = new Map<string, { url: string; expires: number }>();
 
 /** Signed URLs for job thumbnails (cached for most of their hour). */

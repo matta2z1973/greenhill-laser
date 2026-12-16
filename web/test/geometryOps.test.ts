@@ -210,6 +210,32 @@ describe("buildJob with cut and fill options", () => {
     expect(stepSummary(row("#F00", "cut", { kerf: -0.1 }))).toContain("kerf -0.1 mm");
   });
 
+  it("a hole drawn as its own object is still a hole; a part cut from the hole is an outline", async () => {
+    const plate = vector("plate", [{ stroke: "#FF0000", fill: null, paths: [closed(sq(0, 0, 40))] }], translate(100, 100));
+    const hole = vector("hole", [{ stroke: "#FF0000", fill: null, paths: [closed(sq(10, 10, 20))] }], translate(100, 100));
+    const coin = vector("coin", [{ stroke: "#FF0000", fill: null, paths: [closed(sq(15, 15, 10))] }], translate(100, 100));
+    const job = await buildJob(scene([plate, hole, coin]), [row("#FF0000", "cut", { kerf: 0.2, tabs: { count: 2, width: 1 } })], { bakeImage: fakeBaker });
+    const pls = vectorPass(job.passes[0]).polylines;
+    // Plate and coin get 2 tabs each; the hole is cut whole.
+    expect(pls).toHaveLength(5);
+    const whole = pls.filter((p) => p.length === 5);
+    expect(whole).toHaveLength(1);
+    expect(bounds([whole[0]])).toEqual({ minX: 110.1, minY: 110.1, maxX: 129.9, maxY: 129.9 });
+    expect(bounds(pls)).toEqual({ minX: 99.9, minY: 99.9, maxX: 140.1, maxY: 140.1 });
+    const total = pls.reduce((s, p) => s + polylineLength(p), 0);
+    expect(total).toBeCloseTo(4 * 40.2 - 2 + 4 * 19.8 + 4 * 10.2 - 2, 2);
+  });
+
+  it("parts that share an edge both grow; overlapping parts keep their own lines", async () => {
+    const a = vector("a", [{ stroke: "#FF0000", fill: null, paths: [closed(sq(0, 0, 10))] }], translate(100, 100));
+    const b = vector("b", [{ stroke: "#FF0000", fill: null, paths: [closed(sq(10, 0, 10))] }], translate(100, 100));
+    const c = vector("c", [{ stroke: "#FF0000", fill: null, paths: [closed(sq(15, 5, 10))] }], translate(100, 100));
+    const job = await buildJob(scene([a, b, c]), [row("#FF0000", "cut", { kerf: 0.2 })], { bakeImage: fakeBaker });
+    const pls = vectorPass(job.passes[0]).polylines;
+    expect(pls).toHaveLength(3);
+    for (const p of pls) expect(polylineLength(p)).toBeCloseTo(4 * 10.2, 3);
+  });
+
   it("tabs are applied after kerf", async () => {
     const job = await buildJob(scene([part]), [row("#FF0000", "cut", { kerf: 0.2, tabs: { count: 4, width: 1 } })], { bakeImage: fakeBaker });
     const pls = vectorPass(job.passes[0]).polylines;

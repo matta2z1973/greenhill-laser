@@ -35,6 +35,8 @@ interface Props {
   approved?: boolean;
   /** Teachers: drag handle and move buttons for a waiting job. */
   reorder?: ReorderControls;
+  /** Teachers' select mode: a checkbox for deleting several jobs at once. */
+  select?: { checked: boolean; disabled: boolean; onToggle(): void };
   onChanged(): void;
 }
 
@@ -53,7 +55,7 @@ export interface ReorderControls {
 }
 
 /** One job tile: thumbnail, details, Cancel/Stop, and swipe left to delete. */
-export function JobRow({ job, position, viewer, thumbUrl, archived, needsApproval, approved, reorder, onChanged }: Props) {
+export function JobRow({ job, position, viewer, thumbUrl, archived, needsApproval, approved, reorder, select, onChanged }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const action = viewer ? availableAction(job, viewer) : null;
@@ -121,14 +123,28 @@ export function JobRow({ job, position, viewer, thumbUrl, archived, needsApprova
       }
       className={reorder?.dragging ? "rounded-xl shadow-xl" : undefined}
     >
-      <SwipeToDelete enabled={canDelete(job, viewer)} onDelete={() => void remove()} label={job.name}>
-    <div className={`rounded-xl bg-white p-3 ring-1 ${mineToo ? "ring-teal-300" : "ring-stone-200"}`} tabIndex={canDelete(job, viewer) ? 0 : undefined}>
+      <SwipeToDelete enabled={canDelete(job, viewer) && !select} onDelete={() => void remove()} label={job.name}>
+    <div
+      className={`rounded-xl p-3 ring-1 ${select?.checked ? "bg-teal-50 ring-2 ring-teal-600" : `bg-white ${mineToo ? "ring-teal-300" : "ring-stone-200"}`}`}
+      tabIndex={canDelete(job, viewer) && !select ? 0 : undefined}
+    >
       <div className="flex flex-wrap items-center gap-3">
+        {select && (
+          <input
+            type="checkbox"
+            checked={select.checked}
+            disabled={select.disabled}
+            onChange={select.onToggle}
+            aria-label={`Select “${job.name}”`}
+            title={select.disabled ? "Can't delete a job while it's cutting" : undefined}
+            className="h-5 w-5 shrink-0 accent-teal-700 disabled:opacity-40"
+          />
+        )}
         {reorder && (
           <button
             type="button"
             title="Drag to move in the queue (or use the arrow keys)"
-            aria-label={`Move “${job.name}”, place ${reorder.index + 1} of ${reorder.count} waiting. Drag, or press the up or down arrow key.`}
+            aria-label={`Move “${job.name}”, place ${reorder.count - reorder.index} of ${reorder.count} waiting. Drag, or press the up or down arrow key.`}
             onPointerDown={reorder.onGripDown}
             onPointerMove={reorder.onGripMove}
             onPointerUp={reorder.onGripUp}

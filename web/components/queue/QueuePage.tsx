@@ -1,11 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { moveQueuedJob } from "@/lib/queue";
+import { deleteJobs, moveQueuedJob } from "@/lib/queue";
 import { dropIndex } from "@/lib/operations";
 import {
   ARCHIVE_PRESETS,
   applyWaitingOrder,
+  canDelete,
   canMove,
   moveItem,
   moveTarget,
@@ -16,6 +17,7 @@ import {
 } from "@/lib/queueModel";
 import { isTeacher, useSession } from "@/lib/sessionStore";
 import { AppHeader } from "../app/AppHeader";
+import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { JobRow, type ReorderControls } from "./JobRow";
 import { MachineCard } from "./MachineCard";
@@ -51,6 +53,14 @@ export function QueuePage() {
   const listRef = useRef<HTMLOListElement>(null);
   const active = queue ? applyWaitingOrder(sortQueue(queue), pendingOrder) : null;
   const waiting = active?.filter((j) => canMove(j, viewer)) ?? [];
+  // Shown newest first: the next job to run is at the bottom (its number is still 1).
+  const shown = active ? [...active].reverse() : null;
+  const waitingShown = [...waiting].reverse();
+  // Teachers can tick several jobs and delete them together.
+  const [selecting, setSelecting] = useState(false);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkError, setBulkError] = useState<string | null>(null);
 
   const move = async (from: number, to: number) => {
     const ids = waiting.map((j) => j.id);
@@ -70,9 +80,15 @@ export function QueuePage() {
     }
   };
 
+  /** Move by on-screen places (the list is shown in reverse run order). */
+  const moveShown = (from: number, to: number) => {
+    const last = waiting.length - 1;
+    void move(last - from, last - to);
+  };
+
   const moveByKey = (i: number, d: -1 | 1) => {
-    const id = waiting[i]?.id;
-    void move(i, i + d);
+    const id = waitingShown[i]?.id;
+    moveShown(i, i + d);
     requestAnimationFrame(() => listRef.current?.querySelector<HTMLElement>(`[data-movable="${id}"] button`)?.focus());
   };
 
@@ -87,7 +103,7 @@ export function QueuePage() {
     if (drag) setDrag({ ...drag, dy: e.clientY - drag.startY, to: dropIndex(drag.mids, drag.from, e.clientY) });
   };
   const endDrag = () => {
-    if (drag && drag.to !== drag.from) void move(drag.from, drag.to);
+    if (drag && drag.to !== drag.from) moveShown(drag.from, drag.to);
     setDrag(null);
   };
   /** How far each waiting tile shifts while another is dragged over it (makes room smoothly). */
@@ -100,8 +116,9 @@ export function QueuePage() {
     return 0;
   };
   const reorderFor = (j: QueueJob): ReorderControls | undefined => {
-    const i = waiting.indexOf(j);
-    if (i < 0 || waiting.length < 2) return undefined;
+    if (selecting) return undefined;
+    const i = waitingShown.indexOf(j);
+    if (i < 0 || waitingShown.length < 2) return undefined;
     return {
       index: i,
       count: waiting.length,
@@ -118,6 +135,37 @@ export function QueuePage() {
   const finished = archive && onlyMine && viewer ? archive.filter((j) => j.ownerId === viewer.id) : archive;
   const thumb = (j: QueueJob) => (j.thumbnailPath ? (thumbs[j.thumbnailPath] ?? null) : null);
 
+  const deletable = [...(shown ?? []), ...(finished ?? [])].filter((j) => canDelete(j, viewer));
+  const chosen = deletable.filter((j) => picked.has(j.id));
+  const toggle = (id: string) =>
+    setPicked((p) => {
+      const next = new Set(p);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+  const selectFor = (j: QueueJob) =>
+    selecting ? { checked: picked.has(j.id), disabled: !canDelete(j, viewer), onToggle: () => toggle(j.id) } : undefined;
+  const stopSelecting = () => {
+    setSelecting(false);
+    setPicked(new Set());
+    setBulkError(null);
+  };
+  const deleteChosen = async () => {
+    if (!chosen.length || !confirm(`Delete ${chosen.length} job${chosen.length === 1 ? "" : "s"}? This can't be undone.`)) return;
+    setBulkBusy(true);
+    setBulkError(null);
+    try {
+      const n = await deleteJobs(chosen.map((j) => j.id));
+      if (n < chosen.length) setBulkError(`${chosen.length - n} of them couldn't be deleted (a job may have started cutting).`);
+      setPicked(new Set());
+      await refresh();
+    } catch (e) {
+      setBulkError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
   return (
     <div className="flex h-dvh flex-col bg-stone-100 text-stone-900">
       <AppHeader title="Laser queue" />
@@ -131,34 +179,63 @@ export function QueuePage() {
 
         {error && <p className="rounded-lg bg-red-50 p-3 text-sm text-red-800">{error}</p>}
 
+        {viewer?.isTeacher && (
+          <div className="sticky top-0 z-20 -my-2 flex flex-wrap items-center gap-2 rounded-xl bg-stone-100/95 py-2 text-sm backdrop-blur">
+            {!selecting ? (
+              <Button size="sm" variant="secondary" icon="check" onClick={() => setSelecting(true)} title="Tick several jobs, in the queue or the archive, to delete them together">
+                Select jobs
+              </Button>
+            ) : (
+              <>
+                <span className="font-medium">{chosen.length} selected</span>
+                <Button size="sm" variant="ghost" onClick={() => setPicked(new Set(deletable.map((j) => j.id)))} disabled={!deletable.length}>
+                  Select all
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => setPicked(new Set())} disabled={!chosen.length}>
+                  Clear
+                </Button>
+                <Button size="sm" variant="danger" icon="trash" onClick={() => void deleteChosen()} disabled={!chosen.length || bulkBusy}>
+                  {bulkBusy ? "Deleting…" : `Delete ${chosen.length || ""}`.trim()}
+                </Button>
+                <Button size="sm" variant="ghost" onClick={stopSelecting}>
+                  Done
+                </Button>
+              </>
+            )}
+            {bulkError && <span className="w-full rounded-lg bg-red-50 p-2 text-red-800">{bulkError}</span>}
+          </div>
+        )}
+
         <section>
           <div className="mb-2 flex items-baseline justify-between">
             <h2 className="text-base font-semibold">Queue</h2>
             <span className="text-xs text-stone-500">{live ? "● Live" : "Updating every few seconds"}</span>
           </div>
-          {!active ? (
+          {!shown ? (
             <p className="text-sm text-stone-500">Loading…</p>
-          ) : active.length === 0 ? (
+          ) : shown.length === 0 ? (
             <p className="rounded-xl bg-white p-4 text-sm text-stone-500 ring-1 ring-stone-200">Nothing waiting. Queue a design from the editor.</p>
           ) : (
             <ol ref={listRef} className="space-y-2">
-              {active.map((j, i) => (
+              {shown.map((j, i) => (
                 <JobRow
                   key={j.id}
                   job={j}
-                  position={i + 1}
+                  position={shown.length - i}
                   viewer={viewer}
                   thumbUrl={thumb(j)}
                   needsApproval={needsApproval(j, machine)}
                   approved={!!machine?.requireApproval && !!j.approvedAt}
                   reorder={reorderFor(j)}
+                  select={selectFor(j)}
                   onChanged={() => void refresh()}
                 />
               ))}
             </ol>
           )}
           {moveError && <p className="mt-2 rounded-lg bg-red-50 p-2 text-sm text-red-800">{moveError}</p>}
-          {viewer?.isTeacher && waiting.length > 1 && (
+          {shown && shown.length > 1 && <p className="mt-2 text-xs text-stone-500">Newest at the top; the laser works from the bottom up (number 1 is next).</p>}
+          {viewer?.isTeacher && waiting.length > 1 && !selecting && (
             <p className="mt-2 text-xs text-stone-500">Teachers: drag a waiting job by its grip, or use the arrows, to change the order.</p>
           )}
           {machine?.requireApproval && (
@@ -209,7 +286,7 @@ export function QueuePage() {
           ) : (
             <ul className="space-y-2">
               {finished.map((j) => (
-                <JobRow key={j.id} job={j} archived viewer={viewer} thumbUrl={thumb(j)} onChanged={() => void refresh()} />
+                <JobRow key={j.id} job={j} archived viewer={viewer} thumbUrl={thumb(j)} select={selectFor(j)} onChanged={() => void refresh()} />
               ))}
             </ul>
           )}

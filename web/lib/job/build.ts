@@ -10,7 +10,8 @@ import {
   DEFAULT_HATCH_ANGLE,
   DEFAULT_HATCH_SPACING,
   hatchPolygons,
-  ringSetWithTabs,
+  holeFlags,
+  loopWithTabs,
   roundMm,
   roundPt,
   tabsActive,
@@ -67,39 +68,45 @@ export function cutGeometry(row: Pick<OperationRow, "operation" | "kerf" | "tabs
 }
 
 /**
- * One shape's closed paths (bed mm) after kerf and tabs. Kerf offsets the shape as one even-odd
- * set, so outlines grow and holes shrink by kerf/2 and the part keeps its drawn size. Mitred
- * joins keep outer corners sharp with few extra points.
+ * Every closed path of a cut step (bed mm) after kerf and tabs. Holes are found across all of
+ * them, however they were drawn: a loop inside an odd number of others is a hole. Kerf moves each
+ * line kerf/2 toward the scrap (outlines out, holes in), so parts keep their drawn size; each loop
+ * is offset on its own, so overlapping or touching parts keep their own lines. Mitred joins keep
+ * corners sharp with few extra points. Tabs go on outlines only.
  */
 function cutLoops(rings: Pt[][], geo: CutGeometry): Pt[][] {
-  const loops = geo.kerf ? offsetPolygons(rings, geo.kerf / 2, "miter") : rings.map(closeRing);
-  return geo.tabs ? ringSetWithTabs(loops, geo.tabs) : loops;
+  const holes = holeFlags(rings);
+  return rings.flatMap((ring, i) => {
+    let loops = [closeRing(ring)];
+    if (geo.kerf) {
+      const grown = offsetPolygons([ring], (holes[i] ? -geo.kerf : geo.kerf) / 2, "miter");
+      if (grown.length) loops = grown; // a hole narrower than the beam is cut as drawn
+    }
+    return geo.tabs && !holes[i] ? loops.flatMap((l) => loopWithTabs(l, geo.tabs!)) : loops;
+  });
 }
 
 function vectorPolylines(objects: SceneObject[], color: string, geo?: CutGeometry): JobPt[][] {
   const out: JobPt[][] = [];
+  const rings: Pt[][] = []; // closed paths of a cut step, compensated together below
   for (const { obj: o, world } of leaves(objects)) {
     if (o.kind !== "vector") continue;
     for (const s of o.shapes) {
       if (s.stroke !== color && s.fill !== color) continue;
-      if (geo) {
-        // Open lines are cut as drawn: they have no inside to compensate or hold.
-        const rings = s.paths.filter((p) => p.closed && p.points.length >= 3).map((p) => p.points.map((pt) => apply(world, pt)));
-        for (const loop of cutLoops(rings, geo)) if (loop.length >= 2) out.push(loop.map(roundPt));
-        for (const p of s.paths) {
-          if (p.closed && p.points.length >= 3) continue;
-          const pts = toJob(world, p.points);
-          if (pts.length >= 2) out.push(p.closed ? closeRing(pts) : pts);
-        }
-        continue;
-      }
       for (const p of s.paths) {
+        if (geo && p.closed && p.points.length >= 3) {
+          rings.push(p.points.map((pt) => apply(world, pt)));
+          continue;
+        }
+        // Open lines are cut as drawn: they have no inside to compensate or hold.
         const pts = toJob(world, p.points);
         if (pts.length >= 2) out.push(p.closed ? closeRing(pts) : pts);
       }
     }
   }
-  return out;
+  if (!geo) return out;
+  const loops = cutLoops(rings, geo).filter((l) => l.length >= 2).map((l) => l.map(roundPt));
+  return [...loops, ...out];
 }
 
 /**

@@ -76,9 +76,65 @@ function inside(p: Pt, ring: Pt[]): boolean {
   return hit;
 }
 
-/** For each ring of an even-odd set: is it a hole (inside an odd number of the others)? */
+const ON_EDGE = 1e-6; // mm
+
+function onEdge(p: Pt, ring: Pt[]): boolean {
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [ax, ay] = ring[j];
+    const dx = ring[i][0] - ax;
+    const dy = ring[i][1] - ay;
+    const len2 = dx * dx + dy * dy;
+    const t = len2 ? Math.max(0, Math.min(1, ((p[0] - ax) * dx + (p[1] - ay) * dy) / len2)) : 0;
+    if (Math.hypot(p[0] - ax - t * dx, p[1] - ay - t * dy) <= ON_EDGE) return true;
+  }
+  return false;
+}
+
+interface Box {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+function boxOf(ring: Pt[]): Box {
+  const b = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+  for (const [x, y] of ring) {
+    b.minX = Math.min(b.minX, x);
+    b.minY = Math.min(b.minY, y);
+    b.maxX = Math.max(b.maxX, x);
+    b.maxY = Math.max(b.maxY, y);
+  }
+  return b;
+}
+
+/**
+ * Is ring `a` inside ring `b`? Decided by a majority of a's corners, ignoring corners that sit
+ * on b's line, so parts that share an edge or touch at a corner don't count as nested.
+ */
+function ringInside(a: Pt[], ab: Box, b: Pt[], bb: Box): boolean {
+  if (ab.minX < bb.minX - ON_EDGE || ab.maxX > bb.maxX + ON_EDGE || ab.minY < bb.minY - ON_EDGE || ab.maxY > bb.maxY + ON_EDGE) return false;
+  let votes = 0;
+  for (const p of a) {
+    if (onEdge(p, b)) continue;
+    votes += inside(p, b) ? 1 : -1;
+  }
+  return votes > 0;
+}
+
+/**
+ * For each ring: is it a hole (inside an odd number of the others)? Works across separately drawn
+ * shapes too, so a circle drawn on top of a square counts as a hole in it, and a part cut out of
+ * that hole counts as an outline again.
+ */
 export function holeFlags(rings: Pt[][]): boolean[] {
-  return rings.map((r, i) => rings.reduce((n, other, j) => (j !== i && r.length && inside(r[0], other) ? n + 1 : n), 0) % 2 === 1);
+  const boxes = rings.map(boxOf);
+  return rings.map((r, i) => {
+    if (!r.length) return false;
+    let depth = 0;
+    for (let j = 0; j < rings.length; j++) if (j !== i && rings[j].length >= 3 && ringInside(r, boxes[i], rings[j], boxes[j])) depth++;
+    return depth % 2 === 1;
+  });
 }
 
 /** Tabs on every outline of one shape's ring set; holes are returned whole. */
